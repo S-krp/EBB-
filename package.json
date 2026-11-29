@@ -13,23 +13,22 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "sweep": "tsx scripts/sweep.ts",
-    "renormalize": "tsx scripts/renormalize.ts",
+    "renormalize": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');const r=fs.existsSync('scripts/renormalize.mjs')?cp.spawnSync(process.execPath,['scripts/renormalize.mjs'],{stdio:'inherit'}):cp.spawnSync('tsx',['scripts/renormalize.ts'],{stdio:'inherit',shell:process.platform==='win32'});process.exit(r.status??1)\"",
     "test:pg": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude=tests/** --test-coverage-exclude=v2/** --test-coverage-exclude=node_modules/** --test-coverage-lines=90 --test-coverage-branches=80 --test-coverage-functions=75 tests/*.test.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {
     "cheerio": "^1.1.2",
-    "drizzle-orm": "^0.45.1",
+    "drizzle-orm": "^0.45.4",
     "jose": "^6.2.18",
     "lucide-react": "^0.577.0",
     "luxon": "^3.7.2",
-    "next": "^16.2.0",
+    "next": "^16.4.6",
     "node-cron": "^4.2.1",
     "postgres": "^3.4.8",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0",
-    "tsx": "^4.21.0"
+    "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
@@ -39,8 +38,9 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "eslint": "^9.39.0",
-    "eslint-config-next": "^16.2.0",
+    "eslint-config-next": "^16.4.6",
     "tailwindcss": "^4.2.0",
+    "tsx": "^4.21.0",
     "typescript": "^5.9.3"
   }
 }
