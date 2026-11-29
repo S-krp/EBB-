@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "sweep": "tsx scripts/sweep.ts",
-    "renormalize": "if [ -f scripts/renormalize.mjs ]; then node scripts/renormalize.mjs; else tsx scripts/renormalize.ts; fi"
+    "renormalize": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');const r=fs.existsSync('scripts/renormalize.mjs')?cp.spawnSync(process.execPath,['scripts/renormalize.mjs'],{stdio:'inherit'}):cp.spawnSync('tsx',['scripts/renormalize.ts'],{stdio:'inherit',shell:process.platform==='win32'});process.exit(r.status??1)\""
   },
   "dependencies": {
     "cheerio": "^1.1.2",
