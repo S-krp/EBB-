@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import { GET } from "../app/api/feed/route";
 import { GET as getNotice } from "../app/api/notices/[board]/[id]/route";
 import { readFeed, saveBoard } from "../lib/db";
 import type { Snapshot } from "../lib/model";
 import { normalize } from "../lib/normalize";
+import { useTestDatabase } from "./test-db";
 
-const dir = mkdtempSync(join(tmpdir(), "ebb-feed-"));
-process.env.SQLITE_PATH = join(dir, "notices.sqlite");
-delete process.env.DATABASE_URL;
-delete process.env.POSTGRES_URL;
-after(() => rmSync(dir, { recursive: true, force: true }));
+before(() => useTestDatabase("ebb-feed-", { after }));
 
 const lastAttempt = "2026-11-25T00:00:00.000Z";
 const status = { board: "EPNG" as const, lastAttempt, lastSuccess: lastAttempt, error: null, count: 2 };

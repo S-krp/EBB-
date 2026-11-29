@@ -13,7 +13,10 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "sweep": "tsx scripts/sweep.ts",
-    "renormalize": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');const r=fs.existsSync('scripts/renormalize.mjs')?cp.spawnSync(process.execPath,['scripts/renormalize.mjs'],{stdio:'inherit'}):cp.spawnSync('tsx',['scripts/renormalize.ts'],{stdio:'inherit',shell:process.platform==='win32'});process.exit(r.status??1)\""
+    "renormalize": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');const r=fs.existsSync('scripts/renormalize.mjs')?cp.spawnSync(process.execPath,['scripts/renormalize.mjs'],{stdio:'inherit'}):cp.spawnSync('tsx',['scripts/renormalize.ts'],{stdio:'inherit',shell:process.platform==='win32'});process.exit(r.status??1)\"",
+    "test:pg": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude=tests/** --test-coverage-exclude=v2/** --test-coverage-exclude=node_modules/** --test-coverage-lines=90 --test-coverage-branches=80 --test-coverage-functions=75 tests/*.test.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "cheerio": "^1.1.2",
@@ -28,6 +31,7 @@
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4.2.0",
     "@types/luxon": "^3.7.1",
     "@types/node": "^24.0.0",

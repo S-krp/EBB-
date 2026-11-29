@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 import { GET } from "../app/api/cron/route";
 import { claimSweep, recordScheduledSweep, releaseSweep, scheduledSweepCompleted } from "../lib/db";
+import { useTestDatabase } from "./test-db";
 
 test("cron rejects unauthorized calls and skips both completed slots and off-hours", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "ebb-cron-"));
-  process.env.SQLITE_PATH = join(dir, "notices.sqlite");
-  delete process.env.DATABASE_URL;
-  delete process.env.POSTGRES_URL;
   process.env.CRON_SECRET = "test-secret";
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await useTestDatabase("ebb-cron-", t);
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-25T04:07:00Z") });
 
   const url = "http://localhost/api/cron";

@@ -3,6 +3,11 @@ export const dashboardTabs = [
   { id: "notices", label: "OFO notices" },
 ];
 
+/**
+ * @param {string} active
+ * @param {string} key
+ * @param {{ ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }} [modifiers]
+ */
 export function tabForKey(active, key, { ctrlKey, metaKey, altKey, shiftKey } = {}) {
   if (ctrlKey || metaKey || altKey || shiftKey) return null;
   const index = dashboardTabs.findIndex(({ id }) => id === active);

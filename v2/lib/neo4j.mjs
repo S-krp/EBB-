@@ -3,6 +3,7 @@ import { corridorGraph, memoryGraph, validateGraph } from "./graph.mjs";
 
 const corridor = "ebb-permian-sourced-v2";
 
+/** @param {Record<string, string | undefined>} [env] */
 export function graphStore(env = process.env) {
   if (!env.NEO4J_URI) return memoryGraph();
   if (!env.NEO4J_USERNAME || !env.NEO4J_PASSWORD) throw new Error("Neo4j credentials are required");

@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { readFeed, saveBoard, updateCachedNotice } from "../lib/db";
 import { normalize } from "../lib/normalize";
+import { useTestDatabase } from "./test-db";
 
 test("uses POSTGRES_URL on Vercel when DATABASE_URL is empty", async () => {
   const env = process.env;
@@ -17,11 +15,7 @@ test("uses POSTGRES_URL on Vercel when DATABASE_URL is empty", async () => {
 });
 
 test("refreshes cached derived fields even when the hash matches", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "ebb-db-"));
-  process.env.SQLITE_PATH = join(dir, "notices.sqlite");
-  delete process.env.DATABASE_URL;
-  delete process.env.POSTGRES_URL;
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await useTestDatabase("ebb-db-", t);
 
   const postedAt = "2026-11-25T00:00:00.000Z";
   const status = { board: "LINK" as const, lastAttempt: postedAt, lastSuccess: postedAt, error: null, count: 1 };

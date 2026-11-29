@@ -118,7 +118,7 @@ test("old generic segment IDs cannot apply legacy OAC to the sourced routes", as
 });
 
 test("routing retains the newest reported capacity through replays and expires old observations", async () => {
-  const tracker = alertTracker({ log: { info() {} } });
+  const tracker = alertTracker({ log: { info() {}, warn() {} } });
   const earlier = { edgeId: "gcx-agua-dulce-tejas", oac: 90000, asOf: iso(now - 2000), sourceUrl };
   const latest = { ...earlier, oac: 0, asOf: iso(now) };
   await tracker.observe([], [earlier], now - 2000);
@@ -276,7 +276,7 @@ test("webhook retries failures, deduplicates OFOs and emits capacity deltas once
       posts.push(JSON.parse(options.body));
       return new Response(null, { status: posts.length === 1 ? 503 : 204 });
     },
-    log: { warn() {} },
+    log: { info() {}, warn() {} },
   });
   const notice = { board: "PHP", key: "PHP:1", title: "OFO" };
   const old = { edgeId: "php-katy-oasis", oac: 60, asOf: iso(now), sourceUrl };
@@ -298,7 +298,7 @@ test("permanent webhook rejection does not block later alerts", async () => {
       posts.push(JSON.parse(options.body).key);
       return new Response(null, { status: statuses.shift() });
     },
-    log: { warn() {} },
+    log: { info() {}, warn() {} },
   });
   const notices = ["rejected", "rate-limited", "following"].map((key) => ({ key }));
   await tracker.observe(notices, [], now);
@@ -309,7 +309,7 @@ test("permanent webhook rejection does not block later alerts", async () => {
 
 test("unconfigured webhook writes a dry-run alert without networking", async () => {
   const messages = [];
-  const tracker = alertTracker({ fetcher: () => assert.fail("Unexpected network call"), log: { info: (...args) => messages.push(args) } });
+  const tracker = alertTracker({ fetcher: () => assert.fail("Unexpected network call"), log: { info: (...args) => messages.push(args), warn() {} } });
   await tracker.observe([{ key: "PHP:1", title: "OFO" }], [], now);
   assert.equal(messages[0][0], "[v2 alert dry-run]");
   assert.equal(JSON.parse(messages[0][1]).id, "ofo:PHP:1");
