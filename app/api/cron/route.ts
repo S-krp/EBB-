@@ -39,10 +39,14 @@ export async function GET(request: Request) {
     return Response.json({ error: "Unauthorized." }, { status: 401 });
   }
   const slot = scheduledSweepSlot();
-  if (!slot) return Response.json({ skipped: "Outside the scheduled Central hour." });
+  if (!slot) return Response.json({ skipped: "Outside the scheduled Central hour.", reason: "outside-hours" });
   try {
-    const status = await sweep({ slot });
-    return Response.json(status ? { status } : { skipped: "A sweep is already running or completed this hour." });
+    const result = await sweep({ slot });
+    if ("status" in result) return Response.json(result);
+    return Response.json({
+      skipped: "A sweep is already running or completed this hour.",
+      reason: result.skipped,
+    });
   } catch (error) {
     console.error("Cron EBB sweep failed", error);
     return Response.json({ error: "Could not complete the sweep." }, { status: 503 });

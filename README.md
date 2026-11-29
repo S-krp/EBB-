@@ -39,7 +39,9 @@ Settings are documented in [`.env.example`](.env.example). CI runs `npm run lint
 
 1. Deploy this GitHub repository as a service. Railway uses `railway.json` and the included `Dockerfile`.
 2. Attach a Railway PostgreSQL service and set `DATABASE_URL` to its connection string. Alternatively, for a single replica, mount a volume at `/app/.data` and leave `DATABASE_URL` unset. Persist the volume across deployments and make it writable by the container's `node` user.
-3. Under **Networking**, generate a Railway domain; no custom domain is required. Open it and click **Run sweep** to populate a new database. The in-process schedule is enabled by default.
+3. Under **Networking**, generate a Railway domain; no custom domain is required. Open it and click **Run sweep** to populate a new database. Railway checks database readiness at `/api/health` before routing traffic to the new deployment. The in-process schedule is enabled by default.
+
+The default image runs the standalone server. To run `npm run renormalize` in Docker, build the maintenance image with `docker build --target maintenance -t ebb-maintenance .` and run it with the same database settings or SQLite volume as the application. For example, with `DATABASE_URL` already exported in your shell: `docker run --rm -e DATABASE_URL ebb-maintenance`.
 
 ### Vercel
 
@@ -48,5 +50,7 @@ Settings are documented in [`.env.example`](.env.example). CI runs `npm run lint
 3. For **v2**, set `V1_NOTICE_FEED_URL` in the Production environment to `https://<v1-production-domain>/api/feed`, then deploy. No Neo4j or capacity feed is required. See [v2's README](v2/README.md) for optional settings.
 
 Sweeps run in the **09:00, 13:00, 18:00, and 22:00 America/Chicago** hours. The Railway/Node worker uses the timezone directly. Vercel uses one daily cron entry per candidate UTC hour, which fits [Hobby's once-daily cron limit](https://vercel.com/docs/cron-jobs/usage-and-pricing). Hobby can start a job anywhere within the hour. The **Scheduled EBB sweep** GitHub Actions workflow independently calls the production cron endpoint at minute 7 of each of those hours. It uses a short-lived GitHub OIDC token for `S-krp/EBB-` on `main`; no repository secret is needed. The workflow can also be dispatched manually from `main`, but the endpoint still skips requests outside the scheduled hours. The database prevents overlapping runs and skips a second scheduled sweep once the current slot is complete.
+
+Use one scheduling setup per database. If a Railway service shares the database used by Vercel cron and its GitHub fallback, set `ENABLE_WORKER=false` on Railway. The worker uses the same database lease and slot check if both are enabled.
 
 The dashboard and manual sweep button are public by default; configure deployment-level access controls before exposing a private instance.

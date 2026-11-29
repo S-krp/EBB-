@@ -16,14 +16,21 @@ test("cron rejects unauthorized calls and skips both completed slots and off-hou
 
   const slot = "2026-11-25T04:00:00.000Z";
   assert.equal(await scheduledSweepCompleted(slot), false);
+  assert.equal(await claimSweep("active-owner"), true);
+  assert.deepEqual(await (await GET(request)).json(), {
+    skipped: "A sweep is already running or completed this hour.", reason: "running",
+  });
+  await releaseSweep("active-owner");
   await recordScheduledSweep(slot);
-  assert.deepEqual(await (await GET(request)).json(), { skipped: "A sweep is already running or completed this hour." });
+  assert.deepEqual(await (await GET(request)).json(), {
+    skipped: "A sweep is already running or completed this hour.", reason: "completed",
+  });
   assert.equal(await claimSweep("next-owner"), true);
   await releaseSweep("next-owner");
   assert.equal(await scheduledSweepCompleted("2026-11-25T15:00:00.000Z"), false);
 
   t.mock.timers.tick(60 * 60_000);
-  assert.deepEqual(await (await GET(request)).json(), { skipped: "Outside the scheduled Central hour." });
+  assert.deepEqual(await (await GET(request)).json(), { skipped: "Outside the scheduled Central hour.", reason: "outside-hours" });
 });
 
 test("cron accepts only signed, unexpired GitHub OIDC tokens for this audience and main branch", async (t) => {
@@ -57,7 +64,7 @@ test("cron accepts only signed, unexpired GitHub OIDC tokens for this audience a
   }
   const accepted = await send(claims);
   assert.equal(accepted.status, 200);
-  assert.deepEqual(await accepted.json(), { skipped: "Outside the scheduled Central hour." });
+  assert.deepEqual(await accepted.json(), { skipped: "Outside the scheduled Central hour.", reason: "outside-hours" });
   assert.equal(fetchKeys.mock.callCount(), 1);
 
   for (const [claim, value] of [

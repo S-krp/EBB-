@@ -2,6 +2,14 @@
 .next
 node_modules
 .data
-.env*
+**/.env*
 *.tsbuildinfo
 next-env.d.ts
+v2/*
+!v2/lib/
+v2/lib/*
+!v2/lib/notice-pids.mjs
+docs/
+tests/
+.github/
+README.md
