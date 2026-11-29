@@ -18,9 +18,10 @@ test("a sweep with every upstream down records each board's error and keeps stor
   t.mock.method(globalThis, "fetch", async () => {
     throw new Error("connection refused");
   });
-  const report = await sweep();
+  const result = await sweep();
 
-  assert.ok(report);
+  assert.ok("status" in result, "Expected the sweep to run");
+  const report = result.status;
   assert.deepEqual(report.map(({ board }) => board).sort(), [...boardIds].sort());
   for (const status of report) {
     assert.match(status.error ?? "", /connection refused/, status.board);
@@ -52,9 +53,10 @@ test("a sweep keeps the most severe copy of a repeated notice and flags notices 
     if (path) return Response.json({ data: { success: true, data: [{ ...northern, noticeId: path, subject: "", noticeHtml: "<p>Body</p>" }] } });
     throw new Error("connection refused");
   });
-  const report = await sweep();
+  const result = await sweep();
 
-  const status = new Map(report?.map((board) => [board.board, board]));
+  assert.ok("status" in result, "Expected the sweep to run");
+  const status = new Map(result.status.map((board) => [board.board, board]));
   assert.equal(status.get("DE")?.count, 2);
   assert.equal(status.get("DE")?.error, null);
   assert.equal(status.get("NNG")?.error, "Invalid notice metadata");
