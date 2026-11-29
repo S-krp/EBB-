@@ -37,6 +37,12 @@ test("keeps table captions", () => {
   assert.equal(table?.type === "table" && table.caption, "Capacity limits");
 });
 
+test("normalizes text-only table cells without reinterpreting decoded entities as markup", () => {
+  const table = contentFrom("<table><tr><td> &lt;tag&gt;&nbsp; &amp;\t test&#13;&#10; next </td><td></td></tr></table>").bodyBlocks?.[0];
+  assert.equal(table?.type, "table");
+  assert.deepEqual(table?.rows[0].map(({ text }) => text), ["<tag> & test\nnext", ""]);
+});
+
 test("preserves a data table inside a layout cell", () => {
   const outer = contentFrom("<table><tr><td><p>Introduction</p><table><tr><th>Loc</th><th>Area</th></tr><tr><td>301839</td><td>BLANCO</td></tr></table><p>After</p></td></tr></table>").bodyBlocks?.[0];
   assert.equal(outer?.type, "table");
