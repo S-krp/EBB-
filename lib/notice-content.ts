@@ -1,15 +1,19 @@
 import { load, type CheerioAPI } from "cheerio";
 import type { NoticeBlock } from "./model";
 
+function cleanText(text: string) {
+  return text.replace(/\r\n?/g, "\n").split("\n")
+    .map((line) => line.replace(/[\t\u00a0 ]+/g, " ").trim())
+    .join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function plainText($: CheerioAPI, selector: string) {
   const content = $(selector).clone();
   content.find("script, style, head, title, noscript").remove();
   content.find("br").replaceWith("\n");
   content.find("p, div, li, pre, tr").after("\n");
   content.find("td, th").after("  ");
-  return content.text().replace(/\r\n?/g, "\n").split("\n")
-    .map((line) => line.replace(/[\t\u00a0 ]+/g, " ").trim())
-    .join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return cleanText(content.text());
 }
 
 // Keep only data, never upstream markup, styles, URLs or event handlers.
@@ -28,9 +32,14 @@ export function noticeContent($: CheerioAPI, selector: string): { body: string; 
     const span = (value: string | undefined, max: number) => Math.max(1, Math.min(max, Number.parseInt(value || "1", 10) || 1));
     const rows = $(table).find("tr").filter((_, row) => $(row).closest("table")[0] === table).toArray().map((row) =>
       $(row).children("td, th").toArray().map((cell) => {
-        const fragment = load("<div data-cell></div>");
-        fragment("[data-cell]").append($(cell).html() || "");
-        const nested = noticeContent(fragment, "[data-cell]");
+        let nested: ReturnType<typeof noticeContent>;
+        if (cell.children.every((child) => child.type === "text")) {
+          nested = { body: cleanText($(cell).text()) };
+        } else {
+          const fragment = load("<div data-cell></div>");
+          fragment("[data-cell]").append($(cell).html() || "");
+          nested = noticeContent(fragment, "[data-cell]");
+        }
         return {
           text: nested.body, ...(nested.bodyBlocks ? { blocks: nested.bodyBlocks } : {}),
           header: cell.tagName === "th" || $(cell).find("b, strong").length > 0,
