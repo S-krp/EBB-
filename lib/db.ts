@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { and, eq, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { drizzle as drizzleSqlite, type AsyncRemoteCallback } from "drizzle-orm/sqlite-proxy";
 import { drizzle as drizzlePg } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -122,7 +122,9 @@ function noticeOrder<T>(postedAt: T) {
 }
 
 const revisionKey = "revision";
-const cache = globalThis as typeof globalThis & { ebbFeed?: { revision: string; notices: Promise<Notice[]> } };
+const cache = globalThis as typeof globalThis & {
+  ebbFeed?: { revision: string; includeBodyBlocks: boolean; notices: Promise<Notice[]> };
+};
 
 export async function readFeedVersion() {
   const connection = await database();
@@ -138,21 +140,26 @@ export async function readFeedVersion() {
   return { revision: revision[0]?.value ?? "", status };
 }
 
-async function selectNotices() {
+function noticeColumns<T extends { bodyBlocks: unknown }>(columns: T, includeBodyBlocks: boolean) {
+  const { bodyBlocks, ...summary } = columns;
+  return includeBodyBlocks ? { ...summary, bodyBlocks } : summary;
+}
+
+async function selectNotices(includeBodyBlocks: boolean) {
   const connection = await database();
-  const rows = connection.kind === "pg"
-    ? await connection.db.select().from(pg.notices).orderBy(noticeOrder(pg.notices.postedAt))
-    : await connection.db.select().from(sqlite.notices).orderBy(noticeOrder(sqlite.notices.postedAt)).all();
+  const rows: (Omit<typeof sqlite.notices.$inferSelect, "bodyBlocks"> & { bodyBlocks?: string | null })[] = connection.kind === "pg"
+    ? await connection.db.select(noticeColumns(getTableColumns(pg.notices), includeBodyBlocks)).from(pg.notices).orderBy(noticeOrder(pg.notices.postedAt))
+    : await connection.db.select(noticeColumns(getTableColumns(sqlite.notices), includeBodyBlocks)).from(sqlite.notices).orderBy(noticeOrder(sqlite.notices.postedAt)).all();
   return rows.map(({ bodyBlocks, ...row }): Notice => ({
     ...row, ...(bodyBlocks ? { bodyBlocks: JSON.parse(bodyBlocks) } : {}),
     critical: Boolean(row.critical), emergency: Boolean(row.emergency), tolerances: JSON.parse(row.tolerances),
   }));
 }
 
-export function readNotices(revision: string) {
-  if (cache.ebbFeed?.revision !== revision) {
-    const notices = selectNotices();
-    cache.ebbFeed = { revision, notices };
+export function readNotices(revision: string, { includeBodyBlocks = true } = {}) {
+  if (cache.ebbFeed?.revision !== revision || cache.ebbFeed.includeBodyBlocks !== includeBodyBlocks) {
+    const notices = selectNotices(includeBodyBlocks);
+    cache.ebbFeed = { revision, includeBodyBlocks, notices };
     notices.catch(() => {
       if (cache.ebbFeed?.notices === notices) delete cache.ebbFeed;
     });
