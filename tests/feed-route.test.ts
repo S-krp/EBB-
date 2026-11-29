@@ -59,8 +59,10 @@ test("loads table blocks only for the selected notice, not the polling feed", as
   const bodyBlocks = [{ type: "table" as const, rows: [[{ text: "301839", header: false, colSpan: 1, rowSpan: 1 }]] }];
   const formatted = normalize({ ...notice("8", "Location Performance Update"), bodyBlocks });
   await saveBoard([formatted], status);
+  assert.deepEqual((await readFeed()).notices.find(({ id }) => id === "8")?.bodyBlocks, bodyBlocks);
   const feed = await (await get()).json() as Snapshot;
   assert.equal("bodyBlocks" in feed.notices.find(({ id }) => id === "8")!, false);
+  assert.deepEqual((await readFeed()).notices.find(({ id }) => id === "8")?.bodyBlocks, bodyBlocks);
   const detail = (pipeline: string, board = "EPNG", id = "8", hash = formatted.hash) => getNotice(
     new Request(`http://localhost/api/notices/${board}/${id}?${new URLSearchParams({ pipeline, hash })}`),
     { params: Promise.resolve({ board, id }) },
