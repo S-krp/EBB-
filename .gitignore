@@ -5,3 +5,5 @@ node_modules/
 .data/
 *.tsbuildinfo
 next-env.d.ts
+/test-results/
+/playwright-report/

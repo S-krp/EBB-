@@ -26,7 +26,7 @@ export function engine() {
     const alerts = await tracker.observe(ofo.notices, oac.rows, now);
     snapshot = {
       graph: withCapacity(graph, tracker.capacityAt(now)), notices: ofo.notices, alerts,
-      feeds: { ofo: ofo.status, oac: oac.status, missedBoards: ofo.missed ?? [] },
+      feeds: { ofo: ofo.status, oac: oac.status, missedBoards: "missed" in ofo ? ofo.missed ?? [] : [] },
       asOf: new Date(now).toISOString(), backend: store.name,
     };
     return snapshot;

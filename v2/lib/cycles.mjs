@@ -18,7 +18,7 @@ export function cycleClock(now = new Date()) {
       gasDay: day.plus({ days: Number(cycle.nextGasDay) }).toISODate(),
       deadline: deadline.toISO(),
       localTime: deadline.toFormat("h:mm a ZZZZ"),
-      remainingMs: deadline - local,
+      remainingMs: deadline.toMillis() - local.toMillis(),
     };
   })).filter(({ remainingMs }) => remainingMs > 0);
   return upcoming.slice(0, cycles.length);

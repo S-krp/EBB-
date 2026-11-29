@@ -25,8 +25,8 @@ export async function POST(request) {
     const snapshot = await engine().read();
     const now = new Date();
     const notices = snapshot.notices
-      .filter(({ effectiveThrough }) => !(Date.parse(effectiveThrough) < now))
-      .map((notice) => ({ ...notice, upcoming: Date.parse(notice.effectiveFrom) > now }));
+      .filter(({ effectiveThrough }) => !(Date.parse(effectiveThrough) < now.getTime()))
+      .map((notice) => ({ ...notice, upcoming: Date.parse(notice.effectiveFrom) > now.getTime() }));
     return Response.json({
       ...snapshot, cycles: cycleClock(now),
       result: solve(snapshot.graph, input, notices),

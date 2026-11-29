@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { readFeed, saveBoard } from "../lib/db";
 import { normalize } from "../lib/normalize";
+import { useTestDatabase } from "./test-db";
 
 test("a clean Transwestern sweep keeps recent stored notices and only prunes ones past retention", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "ebb-retention-"));
-  process.env.SQLITE_PATH = join(dir, "notices.sqlite");
-  delete process.env.DATABASE_URL;
-  delete process.env.POSTGRES_URL;
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await useTestDatabase("ebb-retention-", t);
 
   const notice = (id: string, critical: boolean, postedAt: string, effectiveThrough: string | null) => normalize({
     board: "TW", pipeline: "Transwestern", id, title: `Notice ${id}`, sourceType: "Other", critical,

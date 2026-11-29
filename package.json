@@ -2,7 +2,9 @@
   "name": "ebb-dashboard",
   "version": "0.1.0",
   "private": true,
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -11,7 +13,10 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "sweep": "tsx scripts/sweep.ts",
-    "renormalize": "tsx scripts/renormalize.ts"
+    "renormalize": "tsx scripts/renormalize.ts",
+    "test:pg": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude=tests/** --test-coverage-exclude=v2/** --test-coverage-exclude=node_modules/** --test-coverage-lines=90 --test-coverage-branches=80 --test-coverage-functions=75 tests/*.test.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "cheerio": "^1.1.2",
@@ -27,6 +32,7 @@
     "tsx": "^4.21.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4.2.0",
     "@types/luxon": "^3.7.1",
     "@types/node": "^24.0.0",

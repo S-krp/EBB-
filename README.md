@@ -33,7 +33,7 @@ After upgrading an existing database, run `npm run renormalize` once to refresh 
 
 ## Deploy
 
-Settings are documented in [`.env.example`](.env.example). Build checks: `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`.
+Settings are documented in [`.env.example`](.env.example). CI runs `npm run lint`, `npm run typecheck`, `npm run test:coverage` (fails below 90% lines, 80% branches or 75% functions) and `npm run build` on Node 24; `npm test` on Node 22.13; `npm run test:pg` against Postgres 16 (set `TEST_DATABASE_URL` to a throwaway database to run it locally; the tests drop its tables); `npm run test:e2e`, a Playwright smoke test of the dashboard against seeded SQLite (run `npm run build` and `npx playwright install chromium` first); and `npm run typecheck`, `npm test` and `npm run build` in `v2/`.
 
 ### Railway (Docker)
 

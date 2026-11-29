@@ -1,5 +1,6 @@
 import { isFreshCapacity, webUrl } from "./feeds.mjs";
 
+/** @param {{ webhookUrl?: string; fetcher?: typeof fetch; log?: Pick<Console, "info" | "warn"> }} [options] */
 export function alertTracker({ webhookUrl, fetcher = fetch, log = console } = {}) {
   const seen = new Set();
   const previous = new Map();
