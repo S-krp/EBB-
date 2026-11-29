@@ -10,12 +10,14 @@ export class SweepCooldown extends Error {
   }
 }
 
-export async function sweep({ manual = false, slot }: { manual?: boolean; slot?: string } = {}): Promise<BoardStatus[] | null> {
+type SweepResult = { status: BoardStatus[] } | { skipped: "running" | "completed" };
+
+export async function sweep({ manual = false, slot }: { manual?: boolean; slot?: string } = {}): Promise<SweepResult> {
   const owner = randomUUID();
-  if (!await claimSweep(owner)) return null;
+  if (!await claimSweep(owner)) return { skipped: "running" };
   let started = false;
   try {
-    if (slot && await scheduledSweepCompleted(slot)) return null;
+    if (slot && await scheduledSweepCompleted(slot)) return { skipped: "completed" };
     if (manual) {
       const retriesIn = await sweepCooldownSeconds();
       if (retriesIn) throw new SweepCooldown(retriesIn);
@@ -49,7 +51,7 @@ export async function sweep({ manual = false, slot }: { manual?: boolean; slot?:
     const errors = runs.filter((result) => result.status === "rejected");
     if (errors.length) throw new AggregateError(errors.map(({ reason }) => reason), "Could not save board sweep results");
     if (slot) await recordScheduledSweep(slot);
-    return runs.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    return { status: runs.flatMap((result) => result.status === "fulfilled" ? [result.value] : []) };
   } finally {
     try {
       if (started) await recordSweepFinish();

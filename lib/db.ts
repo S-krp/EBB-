@@ -26,7 +26,7 @@ const initialSchema = [
 
 export const retentionDays = 90;
 
-async function connect() {
+async function connect(sqliteInitBusyTimeout: number) {
   const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   if (databaseUrl) {
     const client = postgres(databaseUrl, { max: 4, prepare: false, idle_timeout: 20 });
@@ -46,10 +46,16 @@ async function connect() {
   const filename = resolve(/* turbopackIgnore: true */ process.env.SQLITE_PATH || ".data/notices.sqlite");
   mkdirSync(dirname(filename), { recursive: true });
   const client = new DatabaseSync(filename);
-  client.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
-  for (const statement of initialSchema) client.exec(statement);
-  if (!(client.prepare("PRAGMA table_info(notices)").all() as { name: string }[]).some((column) => column.name === "body_blocks")) {
-    client.exec("ALTER TABLE notices ADD COLUMN body_blocks TEXT");
+  try {
+    client.exec(`PRAGMA busy_timeout = ${sqliteInitBusyTimeout}; PRAGMA journal_mode = WAL;`);
+    for (const statement of initialSchema) client.exec(statement);
+    if (!(client.prepare("PRAGMA table_info(notices)").all() as { name: string }[]).some((column) => column.name === "body_blocks")) {
+      client.exec("ALTER TABLE notices ADD COLUMN body_blocks TEXT");
+    }
+    client.exec("PRAGMA busy_timeout = 5000;");
+  } catch (error) {
+    client.close();
+    throw error;
   }
   function execute(query: string, params: SQLInputValue[], method: Parameters<AsyncRemoteCallback>[2]) {
     const statement = client.prepare(query);
@@ -74,15 +80,41 @@ async function connect() {
       throw error;
     }
   });
-  return { kind: "sqlite" as const, db };
+  function check() {
+    client.exec("PRAGMA busy_timeout = 250;");
+    try {
+      client.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    } finally {
+      client.exec("PRAGMA busy_timeout = 5000;");
+    }
+  }
+  return { kind: "sqlite" as const, db, check };
 }
 
 const shared = globalThis as typeof globalThis & { ebbDb?: ReturnType<typeof connect> };
-function database() {
-  return shared.ebbDb ??= connect().catch((error) => {
+function database(sqliteInitBusyTimeout = 5000) {
+  return shared.ebbDb ??= connect(sqliteInitBusyTimeout).catch((error) => {
     delete shared.ebbDb;
     throw error;
   });
+}
+
+export async function checkDatabase() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Database readiness check timed out.")), 3000);
+  });
+  try {
+    await Promise.race([
+      deadline,
+      database(250).then(async (connection) => {
+        if (connection.kind === "pg") await connection.db.execute(sql`SELECT 1`);
+        else connection.check();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function noticeOrder<T>(postedAt: T) {

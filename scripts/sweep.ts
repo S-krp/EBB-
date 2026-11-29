@@ -6,13 +6,13 @@ for (const path of [".env.local", ".env"]) {
 }
 
 sweep().then((report) => {
-  if (!report) {
+  if ("skipped" in report) {
     console.error("A sweep is already running.");
     process.exitCode = 1;
     return;
   }
-  console.table(report.map(({ board, count, error }) => ({ board, count, error })));
-  if (report.some(({ error }) => error)) process.exitCode = 1;
+  console.table(report.status.map(({ board, count, error }) => ({ board, count, error })));
+  if (report.status.some(({ error }) => error)) process.exitCode = 1;
 }).catch((error) => {
   console.error(error);
   process.exitCode = 1;

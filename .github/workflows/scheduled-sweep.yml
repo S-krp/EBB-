@@ -24,7 +24,21 @@ jobs:
             --get --data-urlencode "audience=$SWEEP_ORIGIN" "$ACTIONS_ID_TOKEN_REQUEST_URL" |
             jq -er '.value | select(type == "string" and length > 0)')
           printf '::add-mask::%s\n' "$token"
-          curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 320 \
+          if ! response=$(curl --fail --silent --show-error --connect-timeout 15 --max-time 320 \
             --header "Authorization: Bearer $token" \
-            "$SWEEP_ORIGIN/api/cron" |
-            jq -e 'if .status then {boards: (.status | length)} elif .skipped then {skipped} else error("Unexpected sweep response") end'
+            "$SWEEP_ORIGIN/api/cron"); then
+            echo '{"outcome":"failed","reason":"Sweep request failed"}' >&2
+            exit 1
+          fi
+          jq -ce '
+            if (.status | type) == "array" and (.status | length) > 0 then
+              [.status[] | select(.error != null) | { board, error }] as $errors |
+              if $errors | length > 0 then error({ outcome: "failed", boards: $errors })
+              else { outcome: "completed", boards: (.status | length) } end
+            elif .reason == "running" or .reason == "completed" or .reason == "outside-hours" then
+              { outcome: ("skipped-" + .reason) }
+            elif .skipped == "Outside the scheduled Central hour." then { outcome: "skipped-outside-hours" }
+            elif .skipped == "A sweep is already running or completed this hour." then
+              { outcome: "skipped-running-or-completed" }
+            else error({ outcome: "failed", reason: "Unexpected sweep response" }) end
+          ' <<< "$response"
