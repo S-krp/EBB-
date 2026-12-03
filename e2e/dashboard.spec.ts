@@ -50,3 +50,22 @@ test("dashboard and notice drawer can move between SQL pages", async ({ page }) 
   await prior.getByRole("button", { name: "Close notice" }).click();
   await expect(page.getByText("1–25 of 26 notices")).toBeVisible();
 });
+
+test("dashboard explains over-limit searches without sending them", async ({ page }) => {
+  const queries: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/feed") queries.push(url.searchParams.get("q") ?? "");
+  });
+  await page.goto("/");
+  await expect(page.getByText("1–25 of 26 notices")).toBeVisible();
+  const search = page.getByRole("searchbox", { name: "Search notices" });
+  await expect(search).toHaveAttribute("maxlength", "200");
+  const overLimit = Array.from({ length: 17 }, (_, index) => `word${index}`).join(" ");
+  await search.fill(overLimit);
+  await expect(search).toHaveAccessibleDescription("Search must contain 16 words or fewer.");
+  await expect(search).toHaveValue(overLimit);
+  await search.fill("Station 9");
+  await expect(page.getByRole("button", { name: "Planned maintenance at Station 9" })).toBeVisible();
+  expect(queries).toEqual(["", "Station 9"]);
+});

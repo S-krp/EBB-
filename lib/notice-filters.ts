@@ -37,6 +37,16 @@ export function noticeSearchTerms(query: string) {
   return query.toLowerCase().replace(nonCriticalPhrase, nonCriticalTerm).trim().split(/\s+/).filter(Boolean);
 }
 
+export const maxNoticeSearchLength = 200;
+const maxNoticeSearchTerms = 16;
+
+export function validateNoticeSearch(query: string): { error: string; terms?: never } | { terms: string[]; error?: never } {
+  if (query.length > maxNoticeSearchLength) return { error: `Search must be ${maxNoticeSearchLength} characters or fewer.` };
+  const terms = noticeSearchTerms(query);
+  if (terms.length > maxNoticeSearchTerms) return { error: `Search must contain ${maxNoticeSearchTerms} words or fewer.` };
+  return { terms };
+}
+
 const centralDate = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
 });

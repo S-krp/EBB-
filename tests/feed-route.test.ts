@@ -124,18 +124,26 @@ test("text, PID, critical and inclusive Central date filters run before paging",
   assert.equal(data.notices[0].id, "exact");
 });
 
-test("SQL text search uses only the first 200 characters and eight terms", async () => {
+test("SQL text search accepts the full query within limits and rejects queries beyond them", async () => {
   const word = "a".repeat(200);
-  const terms = "alpha beta gamma delta epsilon zeta eta theta";
+  const terms = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
   const matching = normalize({ ...notice("search-bounds", "Search bounds"), body: `${terms} ${word}` });
-  await saveBoard([matching], status);
+  const partial = normalize({ ...notice("partial-search-bounds", "Partial search bounds"), body: terms.slice(0, -3) });
+  await saveBoard([matching, partial], status);
   const search = (q: string) => get(`?${new URLSearchParams({ q, limit: "1" })}`);
-  for (const [bounded, expanded] of [[word, `${word}x`], [terms, `${terms} missing`]]) {
-    const accepted = await search(bounded);
-    const capped = await search(expanded);
-    assert.equal(capped.headers.get("etag"), accepted.headers.get("etag"));
-    const data = await capped.json();
+  for (const valid of [word, terms]) {
+    const accepted = await search(valid);
+    assert.equal(accepted.status, 200);
+    const data = await accepted.json();
     assert.equal(data.paging.total, 1);
     assert.equal(data.notices[0].id, matching.id);
+  }
+  for (const [invalid, error] of [
+    [`${word}x`, "Search must be 200 characters or fewer."],
+    [`${terms} missing`, "Search must contain 16 words or fewer."],
+  ]) {
+    const rejected = await search(invalid);
+    assert.equal(rejected.status, 400);
+    assert.deepEqual(await rejected.json(), { error });
   }
 });

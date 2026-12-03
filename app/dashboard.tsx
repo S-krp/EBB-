@@ -4,7 +4,7 @@ import { Activity, AlertTriangle, ArrowDown, ArrowUpRight, CalendarDays, Chevron
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createFeedRefresh, pagedFeedUrl, type DashboardFeed } from "../lib/feed-refresh";
 import { boardIds, boards, categories, type Category, type Notice, type NoticeBlock } from "../lib/model";
-import { emptyNoticeFilters, hasInvertedRange, readNoticeFilters, writeNoticeFilters, type NoticeFilters } from "../lib/notice-filters";
+import { emptyNoticeFilters, hasInvertedRange, maxNoticeSearchLength, readNoticeFilters, validateNoticeSearch, writeNoticeFilters, type NoticeFilters } from "../lib/notice-filters";
 import { isLifted } from "../lib/notice-status";
 
 const timezone = "America/Chicago";
@@ -166,6 +166,7 @@ export default function Dashboard() {
   const filterSearch = useSyncExternalStore(subscribeToFilterSearch, getFilterSearch, getServerFilterSearch);
   const filters = useMemo(() => readNoticeFilters(new URLSearchParams(filterSearch)), [filterSearch]);
   const { query, pidQuery, pipelines, types, criticalOnly, range } = filters;
+  const { error: searchError } = validateNoticeSearch(query);
   const invalidRange = hasInvertedRange(range);
   const isNarrow = useSyncExternalStore(subscribeToNarrowView, isNarrowView, () => false);
   const [chosenView, setView] = useState<"table" | "cards" | null>(null);
@@ -189,12 +190,16 @@ export default function Dashboard() {
   }
 
   const offset = (page - 1) * pageSize;
-  const feedUrl = pagedFeedUrl(filters, pageSize, offset);
-  const refresh = useMemo(() => createFeedRefresh<DashboardFeed>(
+  const feedUrl = searchError ? null : pagedFeedUrl(filters, pageSize, offset);
+  const refresh = useMemo(() => feedUrl && createFeedRefresh<DashboardFeed>(
     (data) => setResult({ url: feedUrl, data }), setFeedError, feedUrl,
   ), [feedUrl]);
-  const currentRefresh = useRef<() => Promise<void>>(async () => {});
+  const currentRefresh = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
+    if (!refresh) {
+      currentRefresh.current = null;
+      return;
+    }
     const controller = new AbortController();
     const poll = () => refresh(controller.signal);
     currentRefresh.current = poll;
@@ -216,7 +221,7 @@ export default function Dashboard() {
     } catch (error) {
       setManualMessage(error instanceof Error ? error.message : "Could not complete the sweep.");
     } finally {
-      await currentRefresh.current();
+      await currentRefresh.current?.();
       setBusy(false);
     }
   }
@@ -227,7 +232,7 @@ export default function Dashboard() {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   if (active && page > pageCount) setPage(pageCount);
   const visible = active?.notices ?? [];
-  const showPager = !!(active ?? snapshot)?.notices.length;
+  const showPager = !searchError && !!(active ?? snapshot)?.notices.length;
   const canGoBack = !!active && page > 1;
   const canGoForward = !!active && page < pageCount;
   const selectedKey = selected ? noticeKey(selected) : null;
@@ -341,7 +346,7 @@ export default function Dashboard() {
         </div>
         <div className="space-y-3 border-b border-line px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="relative min-w-40 flex-1"><span className="sr-only">Search notices</span><Search size={15} className="absolute top-2.5 left-3 text-faint" /><input type="search" placeholder="Search headlines, notice text, or IDs…" value={query} onChange={(event) => updateFilters({ query: event.target.value })} className={field + " w-full pl-9"} /></label>
+            <label className="relative min-w-40 flex-1"><span className="sr-only">Search notices</span><Search size={15} className="absolute top-2.5 left-3 text-faint" /><input type="search" placeholder="Search headlines, notice text, or IDs…" value={query} maxLength={maxNoticeSearchLength} aria-invalid={!!searchError} aria-describedby={searchError ? "notice-search-error" : undefined} onChange={(event) => updateFilters({ query: event.target.value })} className={field + " w-full pl-9"} /></label>
             <label className="flex min-w-48 flex-1 items-center gap-2"><span className={heading}>PIDs</span><input type="search" placeholder="Separate PIDs with commas or spaces" value={pidQuery} onChange={(event) => updateFilters({ pidQuery: event.target.value })} className={field + " min-w-0 flex-1"} /></label>
             <span role="group" aria-label="Posted (CT)" className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <span className="flex items-center gap-2 text-xs text-soft"><CalendarDays size={15} className="shrink-0 text-faint" aria-hidden="true" />Posted (CT)</span>
@@ -352,6 +357,7 @@ export default function Dashboard() {
               </span>
             </span>
           </div>
+          {searchError && <p id="notice-search-error" role="alert" className="text-xs text-amber-200">{searchError}</p>}
           <div className="flex flex-wrap items-center gap-2"><span className={heading + " w-16"}>Pipeline</span>{boardIds.map((id) => <button key={id} type="button" aria-pressed={pipelines.includes(id)} onClick={() => updateFilters({ pipelines: toggle(pipelines, id) })} className={`rounded-md border px-2.5 py-1 text-xs ${pipelines.includes(id) ? "border-signal/50 bg-signal/10 font-bold text-signal" : "border-line text-soft hover:text-white"}`}>{boards[id].label}</button>)}</div>
           <div className="flex flex-wrap items-center gap-2"><span className={heading + " w-16"}>Type</span>
             <button type="button" aria-pressed={criticalOnly} onClick={() => updateFilters({ criticalOnly: !criticalOnly })} className={`rounded-md border px-2.5 py-1 text-xs ${criticalOnly ? "border-rose-400/40 bg-rose-400/10 text-rose-200" : "border-line text-soft hover:text-white"}`}>Critical only</button>
@@ -359,7 +365,8 @@ export default function Dashboard() {
             {hasFilters && <button type="button" onClick={() => updateFilters(emptyNoticeFilters)} className="ml-auto text-xs text-signal hover:underline">Clear filters</button>}
           </div>
         </div>
-        {invalidRange ? <p id="posted-range-error" role="alert" className="px-4 py-14 text-center text-sm text-amber-200">The Posted from date must be on or before the Posted through date.</p>
+        {searchError ? null
+        : invalidRange ? <p id="posted-range-error" role="alert" className="px-4 py-14 text-center text-sm text-amber-200">The Posted from date must be on or before the Posted through date.</p>
         : !visible.length ? <div className="px-4 py-14 text-center text-sm text-soft">{active ? hasFilters ? "No notices match these filters." : "No notices collected yet. Run a sweep to populate the feed." : feedError || "Loading the notice feed…"}</div>
         : view === "table" ? <table className="w-full table-fixed text-left text-sm">
           <thead className={"border-b border-line bg-inset " + heading}><tr>

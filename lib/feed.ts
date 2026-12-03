@@ -1,20 +1,18 @@
 import { createHash } from "node:crypto";
 import type { BoardStatus } from "./model";
-import { noticeSearchTerms, readNoticeFilters } from "./notice-filters";
+import { readNoticeFilters, validateNoticeSearch } from "./notice-filters";
 
 const defaultLimit = 25;
 const maxLimit = 100;
-const maxSearchLength = 200;
-const maxSearchTerms = 8;
 
-export class InvalidFeedPage extends Error {}
+export class InvalidFeedQuery extends Error {}
 
 function pageNumber(params: URLSearchParams, key: string, fallback: number, min: number, max: number) {
   const value = params.get(key);
   if (value === null) return fallback;
   const number = Number(value);
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < min || number > max) {
-    throw new InvalidFeedPage(`${key} must be an integer between ${min} and ${max}.`);
+    throw new InvalidFeedQuery(`${key} must be an integer between ${min} and ${max}.`);
   }
   return number;
 }
@@ -27,7 +25,8 @@ export function readFeedQuery(params: URLSearchParams) {
     limit: pageNumber(params, "limit", defaultLimit, 1, maxLimit),
     offset: pageNumber(params, "offset", 0, 0, Number.MAX_SAFE_INTEGER - maxLimit),
   } : null;
-  const terms = noticeSearchTerms(query.slice(0, maxSearchLength)).slice(0, maxSearchTerms);
+  const { error, terms } = validateNoticeSearch(query);
+  if (error !== undefined) throw new InvalidFeedQuery(error);
   return { boards, categories, terms, pidQuery, criticalOnly, range, page };
 }
 

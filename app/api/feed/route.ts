@@ -1,5 +1,5 @@
 import { readFeedVersion, readNoticeFeed } from "../../../lib/db";
-import { etagMatches, feedEtag, InvalidFeedPage, readFeedQuery } from "../../../lib/feed";
+import { etagMatches, feedEtag, InvalidFeedQuery, readFeedQuery } from "../../../lib/feed";
 import { nextSweep } from "../../../lib/schedule";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +14,7 @@ export async function GET(request: Request) {
     const feed = await readNoticeFeed(revision, query);
     return Response.json({ ...feed, status, nextSweep: next }, { headers });
   } catch (error) {
-    if (error instanceof InvalidFeedPage) {
+    if (error instanceof InvalidFeedQuery) {
       return Response.json({ error: error.message }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
     console.error("Could not read EBB feed", error);
