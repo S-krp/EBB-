@@ -189,7 +189,9 @@ function Alerts({ snapshot }) {
     return () => window.clearTimeout(initial);
   }, []);
   const pids = parsePids(pidQuery);
-  const notices = snapshot?.notices.filter((notice) => matchesPid(notice, pids)) ?? [];
+  const matching = snapshot?.notices.filter((notice) => matchesPid(notice, pids)) ?? [];
+  const notices = matching.filter(({ lifted }) => !lifted);
+  const lifted = matching.filter((notice) => notice.lifted);
   const alerts = snapshot?.alerts.filter((alert) => alert.type !== "ofo" || matchesPid(alert, pids)) ?? [];
 
   return <section className="panel alerts">
@@ -209,6 +211,12 @@ function Alerts({ snapshot }) {
       </li>)}</ul>
     </>}
     {snapshot && !!pids.size && !notices.length && <p className="muted">No current, upcoming or undated OFOs match these PIDs.</p>}
+    {!!lifted.length && <><h3>Lifted OFOs</h3>
+      <ul className="events">{lifted.map((notice) => <li key={notice.key}>
+        <strong>{notice.board} · Lifted</strong>
+        {notice.sourceUrl ? <a href={notice.sourceUrl}>{notice.title}</a> : <span>{notice.title}</span>}
+      </li>)}</ul>
+    </>}
     <h3>Recent events</h3>
     {alerts.length ? <ul className="events">{alerts.map((alert) => <li key={alert.id}>
       <strong>{alert.type === "ofo" ? "OFO" : "Capacity change"} · {formatTime(alert.observedAt)}</strong>

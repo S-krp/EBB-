@@ -39,7 +39,12 @@ test("the feed answers unchanged polls with 304 and filters by board and categor
   await saveBoard([notice("1", "Operational Flow Order lifted"), notice("2", "Planned maintenance")], status);
   const changed = await get("", etag);
   assert.equal(changed.status, 200);
-  assert.equal(((await changed.json()) as Snapshot).notices.find(({ id }) => id === "1")?.title, "Operational Flow Order lifted");
+  const lifted = ((await changed.json()) as { notices: (Snapshot["notices"][number] & { lifted: boolean })[] }).notices;
+  assert.deepEqual(lifted.map(({ id, title, lifted }) => [id, title, lifted]).sort(), [
+    ["1", "Operational Flow Order lifted", true], ["2", "Planned maintenance", false],
+  ]);
+  const pagedOfo = await (await get("?category=OFO&limit=1")).json();
+  assert.equal(pagedOfo.notices[0].lifted, true);
 });
 
 test("successful sweeps prune notices that left the board and ended more than 90 days ago", async () => {

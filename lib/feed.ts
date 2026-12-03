@@ -32,8 +32,11 @@ export function readFeedQuery(params: URLSearchParams) {
 
 export type FeedQuery = ReturnType<typeof readFeedQuery>;
 
+// Bump when the feed body shape changes so clients holding an old ETag refetch.
+const FEED_FORMAT = 2;
+
 export function feedEtag(revision: string, status: BoardStatus[], nextSweep: string, query: FeedQuery) {
-  const digest = createHash("sha256").update(JSON.stringify([revision, status, nextSweep, query])).digest("base64url");
+  const digest = createHash("sha256").update(JSON.stringify([FEED_FORMAT, revision, status, nextSweep, query])).digest("base64url");
   return `"${digest.slice(0, 27)}"`;
 }
 
