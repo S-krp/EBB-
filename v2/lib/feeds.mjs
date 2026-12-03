@@ -33,6 +33,9 @@ async function readJson(url, fetcher, { revalidate = false } = {}) {
   return data;
 }
 
+// Mirrors v1's isLifted for feeds that predate its `lifted` field.
+const LIFTED_TITLE = /\b(lifted|rescinded|cancell?ed|terminated|no longer in effect)\b/i;
+
 export function ofoFeedUrl(value) {
   if (!webUrl(value)) return value;
   const url = new URL(value);
@@ -58,6 +61,7 @@ export async function readNotices(env, boards, now, fetcher = fetch) {
     sourceUrl: webUrl(row.sourceUrl), effectiveFrom: row.effectiveFrom ?? null,
     effectiveThrough: row.effectiveThrough ?? null,
     upcoming: Date.parse(row.effectiveFrom) > now,
+    lifted: typeof row.lifted === "boolean" ? row.lifted : LIFTED_TITLE.test(row.title),
   }));
   return { notices, status: missed.length ? "partial" : "connected", missed };
 }
