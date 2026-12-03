@@ -195,12 +195,15 @@ export default function Dashboard() {
   async function runSweep() {
     const token = sessionStorage.getItem(manualSweepTokenKey) ?? window.prompt("Enter the manual sweep token.")?.trim();
     if (!token) return;
-    sessionStorage.setItem(manualSweepTokenKey, token);
     setBusy(true);
     setManualMessage("");
     try {
-      const response = await fetch("/api/sweep", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+      const response = await fetch("/api/sweep", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => {
+        sessionStorage.removeItem(manualSweepTokenKey);
+        throw new Error("Could not send the manual sweep request. Check the token and try again.");
+      });
       if (response.status === 401) sessionStorage.removeItem(manualSweepTokenKey);
+      else sessionStorage.setItem(manualSweepTokenKey, token);
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
       const failed = result.status.filter((board: { error: string | null }) => board.error).length;
