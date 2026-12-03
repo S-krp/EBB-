@@ -8,13 +8,17 @@ Requires Node.js 22.13 or newer (Node 24 recommended).
 
 ```sh
 npm ci
-npm run sweep       # initial live ingestion; optional if you use Run sweep in the UI
+npm run sweep       # initial live ingestion
 npm run dev         # http://localhost:3000
 ```
 
 No variables are required for local development. SQLite defaults to `.data/notices.sqlite`; the app creates its tables automatically. To run the production build locally: `npm run build && npm start`.
 
-Boards are independent: an upstream failure is shown in Board Status without clearing notices or the last successful sweep. A healthy board can report zero notices. The feed refreshes every minute, and **Run sweep** starts the same live job available from `npm run sweep`. `/api/feed` sends an `ETag`, so a refresh with no new sweep gets an empty `304 Not Modified` and the database is only read in full when notices change. Pass `board` and `category` (repeatable, e.g. `?category=OFO`) to fetch a subset. Each feed notice carries `lifted`, true when its title says the order was lifted, rescinded, cancelled or terminated. A successful sweep deletes a board's notices that are no longer posted on it once both their posted date and their end date are more than 90 days old; undated and open-ended notices are kept.
+The dashboard and feed are public. To enable **Run sweep**, set a strong, random server-side `MANUAL_SWEEP_SECRET` separate from `CRON_SECRET` (in `.env.local` for local development). Enter it at the dashboard prompt, or send it as an `Authorization: Bearer <token>` header with `POST /api/sweep`. The dashboard keeps the token for the current tab and forgets it if the server rejects it. When the secret is unset, manual HTTP sweeps are disabled; the CLI and scheduled sweeps do not need this secret.
+
+Boards are independent: an upstream failure is shown in Board Status without clearing notices or the last successful sweep. A healthy board can report zero notices. The feed refreshes every minute. `/api/feed` sends an `ETag`, so a refresh with no new sweep gets an empty `304 Not Modified` and the database is only read in full when notices change. Pass `board` and `category` (repeatable, e.g. `?category=OFO`) to fetch a subset. Each feed notice carries `lifted`, true when its title says the order was lifted, rescinded, cancelled or terminated. A successful sweep deletes a board's notices that are no longer posted on it once both their posted date and their end date are more than 90 days old; undated and open-ended notices are kept.
+
+All sweeps share a 270-second work budget. Set `SWEEP_TIMEOUT_MS` to a smaller positive integer in milliseconds to shorten it. Once the deadline expires, the sweep cancels upstream requests and does not start new board writes. Already-saved boards are kept; boards that could not be saved are reported as timed out in the sweep result without replacing their stored status. In-flight database work and lock cleanup may take longer.
 
 ## Sources and coverage
 
@@ -39,20 +43,20 @@ Settings are documented in [`.env.example`](.env.example). CI runs `npm run lint
 
 1. Deploy this GitHub repository as a service. Railway uses `railway.json` and the included `Dockerfile`.
 2. Attach a Railway PostgreSQL service and set `DATABASE_URL` to its connection string. Alternatively, for a single replica, mount a volume at `/app/.data` and leave `DATABASE_URL` unset. Persist the volume across deployments and make it writable by the container's `node` user.
-3. Under **Networking**, generate a Railway domain; no custom domain is required. Open it and click **Run sweep** to populate a new database. Railway checks database readiness at `/api/health` before routing traffic to the new deployment. The in-process schedule is enabled by default.
+3. Under **Networking**, generate a Railway domain; no custom domain is required. To populate a new database from the dashboard, configure `MANUAL_SWEEP_SECRET` and enter it after clicking **Run sweep**. Railway checks database readiness at `/api/health` before routing traffic to the new deployment. The in-process schedule is enabled by default.
 
 The default image runs the standalone server. To run `npm run renormalize` in Docker, build the maintenance image with `docker build --target maintenance -t ebb-maintenance .` and run it with the same database settings or SQLite volume as the application. For example, with `DATABASE_URL` already exported in your shell: `docker run --rm -e DATABASE_URL ebb-maintenance`.
 
 ### Vercel
 
 1. Import this repository as two Next.js projects with Node.js 24. Use the repository root for **EBB Watch (v1)** and `v2` as the Root Directory for **Permian Flow (v2)**. Keep Vercel's system environment variables available and use the public production `.vercel.app` domains, without deployment authentication on those domains.
-2. For **v1**, in the Production environment set `DATABASE_URL` (or `POSTGRES_URL`) to a persistent PostgreSQL connection string; use a pooled URL if available. The app creates its tables on first use. SQLite is not supported on Vercel. Set a strong random `CRON_SECRET`; Vercel sends it as an Authorization Bearer token to `/api/cron`. Fluid compute is enabled to allow up to five minutes for a sweep. Deploy v1, then use **Run sweep** to populate the database and check that `/api/feed` returns JSON without signing in.
+2. For **v1**, in the Production environment set `DATABASE_URL` (or `POSTGRES_URL`) to a persistent PostgreSQL connection string; use a pooled URL if available. The app creates its tables on first use. SQLite is not supported on Vercel. Set a strong random `CRON_SECRET`; Vercel sends it as an Authorization Bearer token to `/api/cron`. Fluid compute is enabled to allow up to five minutes for a sweep. To populate the database from the dashboard after deployment, configure a separate `MANUAL_SWEEP_SECRET` and enter it after clicking **Run sweep**. Check that `/api/feed` returns JSON without signing in.
 3. For **v2**, set `V1_NOTICE_FEED_URL` in the Production environment to `https://<v1-production-domain>/api/feed`, then deploy. No Neo4j or capacity feed is required. See [v2's README](v2/README.md) for optional settings.
 
 Sweep slots start at **09:00, 13:00, 18:00, and 22:00 America/Chicago**. The Railway/Node worker uses Central time directly, with retry opportunities at :20 and :40. Vercel uses one daily cron entry per candidate UTC hour, which fits [Hobby's once-daily cron limit](https://vercel.com/docs/cron-jobs/usage-and-pricing). The **Scheduled EBB sweep** GitHub Actions fallback calls the production endpoint at :17 and :47 in each candidate UTC hour for both Central offsets. It uses a short-lived GitHub OIDC token for `S-krp/EBB-` on `main`; no repository secret is needed.
 
-The cron endpoint, including manual workflow dispatch from `main`, targets the latest due slot if it started less than 3 hours 30 minutes ago. The database prevents overlapping sweeps and permits up to three scheduled attempts per slot. A sweep completes the slot when at least one board succeeds; failed boards still report errors and keep their existing notices. A total failure leaves the slot eligible for retry while it is inside the window and has attempts left.
+The cron endpoint, including manual workflow dispatch from `main`, targets the latest due slot if it started less than 3 hours 30 minutes ago. The database prevents overlapping sweeps and permits up to three scheduled attempts per slot. A sweep completes the slot when at least one board succeeds and the sweep does not time out; failed boards still report errors and keep their existing notices. A timeout or total failure leaves the slot eligible for retry while it is inside the window and has attempts left.
 
 Use one scheduling setup per database. If a Railway service shares the database used by Vercel cron and its GitHub fallback, set `ENABLE_WORKER=false` on Railway. The worker uses the same database lease and slot check if both are enabled.
 
-The dashboard and manual sweep button are public by default; configure deployment-level access controls before exposing a private instance.
+Configure deployment-level access controls before exposing a private dashboard.
