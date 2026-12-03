@@ -51,8 +51,19 @@ test("dashboard and notice drawer can move between SQL pages", async ({ page }) 
   await expect(page.getByText("1–25 of 26 notices")).toBeVisible();
 });
 
-test("dashboard explains over-limit searches without sending them", async ({ page }) => {
+test("dashboard keeps refreshing while explaining over-limit searches", async ({ page }) => {
   const queries: string[] = [];
+  let swept = false;
+  await page.route("**/api/sweep", async (route) => {
+    swept = true;
+    await route.fulfill({ json: { status: [] } });
+  });
+  await page.route("**/api/feed?*", async (route) => {
+    if (!swept) return route.continue();
+    const data = await (await route.fetch()).json();
+    data.status[0].error = "Updated board status after sweep";
+    await route.fulfill({ json: data, headers: { etag: '"after-sweep"' } });
+  });
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (url.pathname === "/api/feed") queries.push(url.searchParams.get("q") ?? "");
@@ -60,12 +71,21 @@ test("dashboard explains over-limit searches without sending them", async ({ pag
   await page.goto("/");
   await expect(page.getByText("1–25 of 26 notices")).toBeVisible();
   const search = page.getByRole("searchbox", { name: "Search notices" });
-  await expect(search).toHaveAttribute("maxlength", "200");
+  await search.fill("Station 9");
+  await expect(page.getByText("1–1 of 1 notices")).toBeVisible();
   const overLimit = Array.from({ length: 17 }, (_, index) => `word${index}`).join(" ");
   await search.fill(overLimit);
-  await expect(search).toHaveAccessibleDescription("Search must contain 16 words or fewer.");
+  await expect(search).toHaveAccessibleDescription("Search must contain 16 words or fewer. Showing notices without the text search.");
   await expect(search).toHaveValue(overLimit);
-  await search.fill("Station 9");
-  await expect(page.getByRole("button", { name: "Planned maintenance at Station 9" })).toBeVisible();
-  expect(queries).toEqual(["", "Station 9"]);
+  await expect(page.getByText("1–25 of 26 notices")).toBeVisible();
+
+  const longSearch = "a".repeat(201);
+  await search.selectText();
+  await page.keyboard.insertText(longSearch);
+  await expect(search).toHaveValue(longSearch);
+  await expect(search).toHaveAccessibleDescription("Search must be 200 characters or fewer. Showing notices without the text search.");
+  await page.getByRole("button", { name: "Run sweep" }).click();
+  await page.getByText("Latest sweep error").click();
+  await expect(page.getByText("Updated board status after sweep")).toBeVisible();
+  expect(queries).toEqual(["", "Station 9", "", ""]);
 });

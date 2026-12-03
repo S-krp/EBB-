@@ -37,7 +37,7 @@ export function noticeSearchTerms(query: string) {
   return query.toLowerCase().replace(nonCriticalPhrase, nonCriticalTerm).trim().split(/\s+/).filter(Boolean);
 }
 
-export const maxNoticeSearchLength = 200;
+const maxNoticeSearchLength = 200;
 const maxNoticeSearchTerms = 16;
 
 export function validateNoticeSearch(query: string): { error: string; terms?: never } | { terms: string[]; error?: never } {
