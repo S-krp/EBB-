@@ -12,6 +12,7 @@ export function engine() {
   const tracker = alertTracker({ webhookUrl: process.env.ALERT_WEBHOOK_URL });
   let snapshot;
   let refreshing;
+  let delivery;
   let timer;
 
   async function refresh() {
@@ -29,7 +30,9 @@ export function engine() {
       feeds: { ofo: ofo.status, oac: oac.status, missedBoards: "missed" in ofo ? ofo.missed ?? [] : [] },
       asOf: new Date(now).toISOString(), backend: store.name,
     };
-    void tracker.deliver().catch(() => console.warn("[v2 alert] Delivery pass failed."));
+    delivery ??= tracker.deliver()
+      .catch(() => console.warn("[v2 alert] Delivery pass failed."))
+      .finally(() => { delivery = undefined; });
     return snapshot;
   }
 
@@ -41,6 +44,9 @@ export function engine() {
   globalThis[key] = {
     read() {
       return snapshot && Date.now() - Date.parse(snapshot.asOf) < interval ? snapshot : update();
+    },
+    delivery() {
+      return delivery ?? Promise.resolve();
     },
     start() {
       if (timer) return;
