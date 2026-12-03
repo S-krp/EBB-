@@ -2,8 +2,8 @@ name: Scheduled EBB sweep
 
 on:
   schedule:
-    - cron: '7 9,13,18,22 * * *'
-      timezone: America/Chicago
+    # UTC candidates for both Central offsets, with a second opportunity to retry.
+    - cron: '17,47 0,3,4,14,15,18,19,23 * * *'
   workflow_dispatch:
 
 permissions:
@@ -35,6 +35,7 @@ jobs:
               [.status[] | select(.error != null) | { board, error }] as $errors |
               if $errors | length > 0 then error({ outcome: "failed", boards: $errors })
               else { outcome: "completed", boards: (.status | length) } end
+            elif .reason == "retry-exhausted" then error({ outcome: "failed", reason: .reason })
             elif .reason == "running" or .reason == "completed" or .reason == "outside-hours" then
               { outcome: ("skipped-" + .reason) }
             elif .skipped == "Outside the scheduled Central hour." then { outcome: "skipped-outside-hours" }

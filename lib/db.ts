@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { and, eq, getTableColumns, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { drizzle as drizzleSqlite, type AsyncRemoteCallback } from "drizzle-orm/sqlite-proxy";
 import { drizzle as drizzlePg } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -284,19 +284,35 @@ export async function claimSweep(owner: string) {
 }
 
 const cooldownKey = "manual-sweep-cooldown";
-const lastScheduledSlotKey = "last-scheduled-sweep";
+const legacyScheduledSlotKey = "last-scheduled-sweep";
+export const scheduledSweepMaxAttempts = 3;
 
 export async function scheduledSweepCompleted(slot: string) {
   const connection = await database();
+  const completedKey = `scheduled-sweep-completed:${slot}`;
+  const keys = [completedKey, legacyScheduledSlotKey];
   const rows = connection.kind === "pg"
-    ? await connection.db.select({ value: pg.meta.value }).from(pg.meta).where(eq(pg.meta.name, lastScheduledSlotKey))
-    : await connection.db.select({ value: sqlite.meta.value }).from(sqlite.meta).where(eq(sqlite.meta.name, lastScheduledSlotKey)).all();
-  return rows[0]?.value === slot;
+    ? await connection.db.select().from(pg.meta).where(inArray(pg.meta.name, keys))
+    : await connection.db.select().from(sqlite.meta).where(inArray(sqlite.meta.name, keys)).all();
+  return rows.some(({ value }) => value === slot);
+}
+
+export async function reserveScheduledSweepAttempt(slot: string) {
+  const connection = await database();
+  const row = { name: `scheduled-sweep-attempts:${slot}`, value: "1" };
+  const increment = (table: typeof pg.meta | typeof sqlite.meta) => ({
+    set: { value: sql`CAST(CAST(${table.value} AS INTEGER) + 1 AS TEXT)` },
+    setWhere: sql`CAST(${table.value} AS INTEGER) < ${scheduledSweepMaxAttempts}`,
+  });
+  const reserved = connection.kind === "pg"
+    ? await connection.db.insert(pg.meta).values(row).onConflictDoUpdate({ target: pg.meta.name, ...increment(pg.meta) }).returning()
+    : await connection.db.insert(sqlite.meta).values(row).onConflictDoUpdate({ target: sqlite.meta.name, ...increment(sqlite.meta) }).returning().all();
+  return reserved.length > 0;
 }
 
 export async function recordScheduledSweep(slot: string) {
   const connection = await database();
-  const row = { name: lastScheduledSlotKey, value: slot };
+  const row = { name: `scheduled-sweep-completed:${slot}`, value: slot };
   if (connection.kind === "pg") {
     await connection.db.insert(pg.meta).values(row).onConflictDoUpdate({ target: pg.meta.name, set: row });
   } else {
