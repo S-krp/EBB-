@@ -283,12 +283,18 @@ function cachedFields(notice: Notice) {
   };
 }
 
-function cacheDiffers(table: typeof pg.notices | typeof sqlite.notices, row: ReturnType<typeof cachedFields>) {
+function excluded(column: { name: string }) {
+  return sql`excluded.${sql.identifier(column.name)}`;
+}
+
+function cacheDiffers(table: typeof pg.notices | typeof sqlite.notices, row: ReturnType<typeof cachedFields> | "excluded") {
+  const incoming = <K extends keyof ReturnType<typeof cachedFields>>(key: K) =>
+    row === "excluded" ? excluded(table[key]) : row[key];
   return or(
-    ne(table.hash, row.hash), ne(table.category, row.category), ne(table.critical, row.critical),
-    ne(table.emergency, row.emergency), ne(table.tolerances, row.tolerances),
-    sql`${table.effectiveFrom} IS DISTINCT FROM ${row.effectiveFrom}`,
-    sql`${table.effectiveThrough} IS DISTINCT FROM ${row.effectiveThrough}`,
+    ne(table.hash, incoming("hash")), ne(table.category, incoming("category")), ne(table.critical, incoming("critical")),
+    ne(table.emergency, incoming("emergency")), ne(table.tolerances, incoming("tolerances")),
+    sql`${table.effectiveFrom} IS DISTINCT FROM ${incoming("effectiveFrom")}`,
+    sql`${table.effectiveThrough} IS DISTINCT FROM ${incoming("effectiveThrough")}`,
   );
 }
 
@@ -303,6 +309,11 @@ function staleNotices(table: typeof pg.notices | typeof sqlite.notices, notices:
   );
 }
 
+const pgNoticeBatchSize = 500;
+const pgNoticeUpdates = Object.fromEntries(
+  Object.entries(getTableColumns(pg.notices)).map(([key, column]) => [key, excluded(column)]),
+);
+
 export async function saveBoard(notices: Notice[], status: BoardStatus) {
   const connection = await database();
   const rows = notices.map((notice) => ({ ...notice, bodyBlocks: notice.bodyBlocks ? JSON.stringify(notice.bodyBlocks) : null, ...cachedFields(notice) }));
@@ -310,11 +321,24 @@ export async function saveBoard(notices: Notice[], status: BoardStatus) {
   const revision = nextRevision();
   if (connection.kind === "pg") {
     await connection.db.transaction(async (tx) => {
+      const upsert = (chunk: typeof rows) => tx.insert(pg.notices).values(chunk).onConflictDoUpdate({
+        target: [pg.notices.board, pg.notices.pipeline, pg.notices.id],
+        set: pgNoticeUpdates, setWhere: cacheDiffers(pg.notices, "excluded"),
+      });
+      let chunk: typeof rows = [];
+      const keys = new Set<string>();
       for (const row of rows) {
-        await tx.insert(pg.notices).values(row).onConflictDoUpdate({
-          target: [pg.notices.board, pg.notices.pipeline, pg.notices.id], set: row, setWhere: cacheDiffers(pg.notices, row),
-        });
+        const key = JSON.stringify([row.board, row.pipeline, row.id]);
+        // PostgreSQL cannot upsert the same key twice in a single statement.
+        if (chunk.length === pgNoticeBatchSize || keys.has(key)) {
+          await upsert(chunk);
+          chunk = [];
+          keys.clear();
+        }
+        chunk.push(row);
+        keys.add(key);
       }
+      if (chunk.length) await upsert(chunk);
       const stale = staleNotices(pg.notices, notices, status);
       if (stale) await tx.delete(pg.notices).where(stale);
       await tx.insert(pg.status).values(status).onConflictDoUpdate({
