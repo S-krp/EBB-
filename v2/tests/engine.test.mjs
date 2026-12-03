@@ -203,6 +203,14 @@ test("the v1 feed is requested for OFOs only and revalidated with its ETag", asy
   assert.deepEqual(requests, [[`${url}&category=OFO`, undefined], [`${url}&category=OFO`, '"r1"']]);
 });
 
+test("v1 OFOs are scoped to corridor boards without a paging cap", async () => {
+  const url = "https://ebb-watch.example/api/feed";
+  await readNotices({ V1_NOTICE_FEED_URL: `${url}?limit=1&offset=25` }, new Set(["PHP", "GCX"]), now, async (requested) => {
+    assert.equal(requested, `${url}?category=OFO&board=GCX&board=PHP`);
+    return Response.json({ status: [], notices: [] });
+  });
+});
+
 test("all five Central deadlines roll over in DST and track the intended gas day", () => {
   const next = cycleClock(new Date(now));
   assert.deepEqual(next.map(({ name }) => name), ["ID2", "Evening", "ID3", "ID1", "Timely"]);

@@ -14,7 +14,9 @@ npm run dev         # http://localhost:3000
 
 No variables are required for local development. SQLite defaults to `.data/notices.sqlite`; the app creates its tables automatically. To run the production build locally: `npm run build && npm start`.
 
-Boards are independent: an upstream failure is shown in Board Status without clearing notices or the last successful sweep. A healthy board can report zero notices. The feed refreshes every minute, and **Run sweep** starts the same live job available from `npm run sweep`. `/api/feed` sends an `ETag`, so a refresh with no new sweep gets an empty `304 Not Modified` and the database is only read in full when notices change. Pass `board` and `category` (repeatable, e.g. `?category=OFO`) to fetch a subset. A successful sweep deletes a board's notices that are no longer posted on it once both their posted date and their end date are more than 90 days old; undated and open-ended notices are kept.
+Boards are independent: an upstream failure is shown in Board Status without clearing notices or the last successful sweep. A healthy board can report zero notices. The feed refreshes every minute, and **Run sweep** starts the same live job available from `npm run sweep`. `/api/feed` sends an `ETag` per query, so unchanged polls can return an empty `304 Not Modified`. A successful sweep deletes a board's notices that are no longer posted on it once both their posted date and their end date are more than 90 days old; undated and open-ended notices are kept.
+
+Without paging parameters, `/api/feed` still returns every matching notice. Pass repeatable `board` and `category` values (for example, `?category=OFO`) to narrow the results. The dashboard also uses `q` (text search), `pid` (location IDs), `critical=1`, and inclusive Central dates `from` and `through` (`YYYY-MM-DD`). Add `limit` (1–100, defaults to 25 when only `offset` is set) or `offset` (defaults to 0) to get a page. Paged responses add `paging` with the applied `limit`, `offset`, matching `total`, and `nextOffset` (`null` on the last page), plus whole-feed `counts` for the dashboard.
 
 ## Sources and coverage
 

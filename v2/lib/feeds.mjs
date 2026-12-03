@@ -33,17 +33,22 @@ async function readJson(url, fetcher, { revalidate = false } = {}) {
   return data;
 }
 
-export function ofoFeedUrl(value) {
+export function ofoFeedUrl(value, boards) {
   if (!webUrl(value)) return value;
   const url = new URL(value);
   url.searchParams.set("category", "OFO");
+  if (!url.searchParams.has("board")) {
+    for (const board of [...boards].sort()) url.searchParams.append("board", board);
+  }
+  url.searchParams.delete("limit");
+  url.searchParams.delete("offset");
   return url.href;
 }
 
 export async function readNotices(env, boards, now, fetcher = fetch) {
   const url = env.V1_NOTICE_FEED_URL ?? (env.VERCEL ? "" : DEFAULT_NOTICE_URL);
   if (!url) return { notices: [], status: "disabled" };
-  const data = await readJson(ofoFeedUrl(url), fetcher, { revalidate: true });
+  const data = await readJson(ofoFeedUrl(url, boards), fetcher, { revalidate: true });
   if (!Array.isArray(data.notices) || !Array.isArray(data.status)) throw new Error("Unrecognized EBB Watch feed");
   now ??= Date.now();
   const missed = [...boards].filter((board) => !data.status.some((row) =>
