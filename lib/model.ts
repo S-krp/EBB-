@@ -5,6 +5,7 @@ export const boards = {
   PHP: { label: "PHP", name: "Permian Highway Pipeline", operator: "Kinder Morgan" },
   LINK: { label: "Enbridge LINK", name: "Enbridge LINK", operator: "Enbridge" },
   TW: { label: "Transwestern", name: "Transwestern Pipeline", operator: "Energy Transfer" },
+  OPL: { label: "Oasis", name: "Oasis Pipeline", operator: "Energy Transfer" },
   CG: { label: "Carlsbad Gateway", name: "Carlsbad Gateway", operator: "WhiteWater" },
   AB: { label: "Agua Blanca", name: "Agua Blanca Pipeline", operator: "WhiteWater" },
   MXP: { label: "Matterhorn", name: "Matterhorn Express Pipeline", operator: "WhiteWater" },
