@@ -6,6 +6,7 @@ import { centralZone, noticeDate, transwesternEndDate } from "./normalize";
 
 type Result = { notices: RawNotice[]; errors: string[] };
 type Collect = (label: string, run: () => Promise<RawNotice[]>) => Promise<void>;
+type Scraper = { collect: Collect; request: ReturnType<typeof boardRequest>; signal?: AbortSignal };
 type KinderBoard = "EPNG" | "NGPL" | "GCX" | "PHP";
 
 const kinder = "https://pipeline2.kindermorgan.com";
@@ -24,26 +25,31 @@ const northern = "https://www.northernnaturalgas.com";
 const trellis = "https://trellis-agora.trellisenergy.com/ptms";
 const linkRouteCodes: Record<string, string> = { AGT: "AG", EHP: "EG", ETNG: "ET", MBHP: "MB", SGSC: "SG" };
 
-export async function mapLimited<T>(items: readonly T[], concurrency: number, run: (item: T) => Promise<void>) {
+export async function mapLimited<T>(items: readonly T[], concurrency: number, run: (item: T) => Promise<void>, signal?: AbortSignal) {
   let index = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (index < items.length) await run(items[index++]);
+    while (!signal?.aborted && index < items.length) await run(items[index++]);
   }));
 }
 
-async function request(url: string, options?: RequestInit, timeoutMs = 20_000) {
-  let response: Response;
-  try {
-    response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(timeoutMs), ...options });
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${new URL(url).hostname}: ${reason}`);
-  }
-  if (!response.ok) throw new Error(`${new URL(url).hostname}: HTTP ${response.status}`);
-  return response;
+function boardRequest(sweepSignal?: AbortSignal) {
+  return async (url: string, options?: RequestInit, timeoutMs = 20_000) => {
+    sweepSignal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = sweepSignal ? AbortSignal.any([sweepSignal, timeout]) : timeout;
+    let response: Response;
+    try {
+      response = await fetch(url, { cache: "no-store", ...options, signal });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`${new URL(url).hostname}: ${reason}`);
+    }
+    if (!response.ok) throw new Error(`${new URL(url).hostname}: HTTP ${response.status}`);
+    return response;
+  };
 }
 
-async function scrapeKinder(board: KinderBoard, collect: Collect) {
+async function scrapeKinder(board: KinderBoard, { collect, request, signal }: Scraper) {
   for (const type of ["C", "N", "P"]) {
     await collect(type + " listing", async () => {
       const $ = load(await (await request(`${kinder}/Notices/Notices.aspx?type=${type}&code=${board}`)).text());
@@ -66,13 +72,13 @@ async function scrapeKinder(board: KinderBoard, collect: Collect) {
         const detail = load(await (await request(item.sourceUrl)).text());
         if (!detail("[id$='_Label12']").length) throw new Error("Kinder Morgan notice body not found");
         return [{ ...item, ...noticeContent(detail, "[id$='_Label12']") }];
-      }));
+      }), signal);
       return [];
     });
   }
 }
 
-async function scrapeTransfer(board: TransferBoard, collect: Collect) {
+async function scrapeTransfer(board: TransferBoard, { collect, request, signal }: Scraper) {
   const label = boards[board].label;
   for (const section of ["critical", "non-critical", "planned-service-outage"]) {
     await collect(section, async () => {
@@ -110,7 +116,7 @@ async function scrapeTransfer(board: TransferBoard, collect: Collect) {
             effectiveFrom: noticeDate(read("effectiveDate")), effectiveThrough: transwesternEndDate(read("endDate")),
           }];
         });
-      });
+      }, signal);
       return [];
     });
   }
@@ -149,7 +155,7 @@ function linkEffectiveThrough(record: LinkNotice) {
 // bounded by a board-wide deadline so LINK still saves inside the sweep's 300-second limit.
 const linkBoardBudgetMs = 150_000;
 
-async function linkPipelineNotices(code: string, deadline: number) {
+async function linkPipelineNotices(code: string, deadline: number, { request, signal }: Scraper) {
   const url = `${enbridge}/api/notices?businessUnit=${code}&noticeType=CRI`;
   for (let attempt = 1; ; attempt++) {
     const remaining = deadline - Date.now();
@@ -158,12 +164,13 @@ async function linkPipelineNotices(code: string, deadline: number) {
       return await (await request(url, undefined, Math.min(60_000, remaining))).json() as
         { Notices?: { Notice?: LinkNotice | LinkNotice[] } };
     } catch (error) {
-      if (attempt >= 2 || deadline - Date.now() <= 0) throw error;
+      if (signal?.aborted || attempt >= 2 || deadline - Date.now() <= 0) throw error;
     }
   }
 }
 
-async function scrapeLink(collect: Collect) {
+async function scrapeLink(scraper: Scraper) {
+  const { collect, request, signal } = scraper;
   const deadline = Date.now() + linkBoardBudgetMs;
   await collect("critical listing", async () => {
     const index = await (await request(`${enbridge}/api/notices-listings?noticeType=CRI`)).json() as { pipelines: LinkListing[] };
@@ -171,10 +178,11 @@ async function scrapeLink(collect: Collect) {
     await mapLimited(index.pipelines.filter((pipeline) => pipeline.notices.length), 2, (pipeline) => collect(pipeline.pipelineCode, async () => {
       const code = encodeURIComponent(pipeline.pipelineCode);
       const routeCode = encodeURIComponent(linkRouteCodes[pipeline.pipelineCode] ?? pipeline.pipelineCode);
-      const response = await linkPipelineNotices(code, deadline);
+      const response = await linkPipelineNotices(code, deadline, scraper);
       const records = [response.Notices?.Notice ?? []].flat();
       const byId = new Map(records.map((record) => [record["@Noticeid"], record]));
       for (const { noticeId } of pipeline.notices) {
+        if (signal?.aborted) break;
         await collect(noticeId, async () => {
           const record = byId.get(noticeId);
           if (!record) throw new Error("LINK notice missing from pipeline response");
@@ -189,7 +197,7 @@ async function scrapeLink(collect: Collect) {
         });
       }
       return [];
-    }));
+    }), signal);
     return [];
   });
 }
@@ -199,12 +207,12 @@ type WhiteWaterNotice = {
   PostDatetime: string; NoticeEffDatetime: string; NoticeEndDatetime: string; ActionURL: string;
 };
 
-async function scrapeWhiteWater(board: WhiteWaterBoard, collect: Collect) {
+async function scrapeWhiteWater(board: WhiteWaterBoard, { collect, request, signal }: Scraper) {
   const tspno = whitewaterTsps[board];
   for (const critical of ["Y", "N"]) {
     await collect(critical === "Y" ? "critical" : "non-critical", async () => {
       const pageSize = 100;
-      for (let page = 1; ; page++) {
+      for (let page = 1; !signal?.aborted; page++) {
         const response = await request(`${whitewater}/NoticePosting/GetNoticePostings?tspno=${tspno}`, {
           method: "POST",
           headers: { "X-Requested-With": "XMLHttpRequest", Referer: `${whitewater}/NoticePosting?tspno=${tspno}&CriticalNoticeCode=${critical}` },
@@ -213,6 +221,7 @@ async function scrapeWhiteWater(board: WhiteWaterBoard, collect: Collect) {
         const result = await response.json() as { Data: WhiteWaterNotice[]; Total: number; Errors?: unknown };
         if (!Array.isArray(result.Data) || !Number.isSafeInteger(result.Total) || result.Errors) throw new Error("Unexpected WhiteWater notice response");
         for (const notice of result.Data) {
+          if (signal?.aborted) break;
           await collect(String(notice.NoticeId), async () => [{
             board, pipeline: boards[board].name, id: String(notice.NoticeId), title: notice.NoticeSubject,
             sourceType: notice.NoticeSubType || notice.NoticeCategoryDesc || "", critical: critical === "Y", postedAt: noticeDate(notice.PostDatetime),
@@ -232,17 +241,17 @@ type NorthernNotice = {
   noticeId: string; noticeType: string; subject: string; postDateTime: string; effectiveDateTime: string; endDateTime: string; noticeHtml?: string; noticePointsHtml?: string;
 };
 
-async function northernList(path: string) {
+async function northernList(path: string, request: Scraper["request"]) {
   const result = await (await request(`${northern}/wp-json/api/notices/${path}`)).json() as { data?: { success?: boolean; data?: NorthernNotice[] } };
   if (!result.data?.success || !Array.isArray(result.data.data)) throw new Error("Unexpected Northern Natural notice response");
   return result.data.data;
 }
 
-async function scrapeNorthern(collect: Collect) {
+async function scrapeNorthern({ collect, request, signal }: Scraper) {
   for (const path of ["critical", "non-critical"]) {
     await collect(path, async () => {
-      await mapLimited(await northernList(path), 4, (notice) => collect(notice.noticeId, async () => {
-        const [detail] = await northernList(notice.noticeId);
+      await mapLimited(await northernList(path, request), 4, (notice) => collect(notice.noticeId, async () => {
+        const [detail] = await northernList(notice.noticeId, request);
         const html = [detail?.noticeHtml, detail?.noticePointsHtml].filter(Boolean).join("\n");
         if (!html.trim()) throw new Error("Northern Natural notice body not found");
         return [{
@@ -251,7 +260,7 @@ async function scrapeNorthern(collect: Collect) {
           effectiveThrough: noticeDate(notice.endDateTime), sourceUrl: `${northern}/notice-detail/?noticeId=${notice.noticeId}`,
           ...contentFrom(html),
         }];
-      }));
+      }), signal);
       return [];
     });
   }
@@ -259,7 +268,7 @@ async function scrapeNorthern(collect: Collect) {
 
 type DoubleENotice = { id: string | number; category: string; typeDesc: string; subject: string; startDate: string; content: string | null };
 
-async function scrapeDoubleE(collect: Collect) {
+async function scrapeDoubleE({ collect, request }: Scraper) {
   await collect("notices", async () => {
     const home = `${trellis}/home/infopost/doublee`;
     const cookie = (await request(home)).headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
@@ -285,21 +294,23 @@ async function scrapeDoubleE(collect: Collect) {
   });
 }
 
-export async function scrapeBoard(board: BoardId): Promise<Result> {
+export async function scrapeBoard(board: BoardId, signal?: AbortSignal): Promise<Result> {
   const notices: RawNotice[] = [];
   const errors: string[] = [];
   const collect: Collect = async (label, run) => {
+    if (signal?.aborted) return;
     try {
       notices.push(...await run());
     } catch (error) {
       errors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  if (board === "LINK") await scrapeLink(collect);
-  else if (isTransfer(board)) await scrapeTransfer(board, collect);
-  else if (isWhiteWater(board)) await scrapeWhiteWater(board, collect);
-  else if (board === "NNG") await scrapeNorthern(collect);
-  else if (board === "DE") await scrapeDoubleE(collect);
-  else await scrapeKinder(board, collect);
+  const scraper = { collect, request: boardRequest(signal), signal };
+  if (board === "LINK") await scrapeLink(scraper);
+  else if (isTransfer(board)) await scrapeTransfer(board, scraper);
+  else if (isWhiteWater(board)) await scrapeWhiteWater(board, scraper);
+  else if (board === "NNG") await scrapeNorthern(scraper);
+  else if (board === "DE") await scrapeDoubleE(scraper);
+  else await scrapeKinder(board, scraper);
   return { notices, errors };
 }

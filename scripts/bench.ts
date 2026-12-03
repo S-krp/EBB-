@@ -108,6 +108,7 @@ async function main() {
     delete process.env.VERCEL;
     process.env.SQLITE_PATH = join(scratch, "notices.sqlite");
     process.env.CRON_SECRET = "local-benchmark";
+    process.env.MANUAL_SWEEP_SECRET = "manual-benchmark";
     mock.timers.enable({ apis: ["Date"], now });
     globalThis.fetch = async (input) => upstreamFixture(input);
     const at = now.toISOString();
@@ -175,7 +176,9 @@ async function main() {
         assert.equal(result.status, 200);
         assert.equal((await result.json()).reason, "completed");
       });
-      const manual = () => postSweep(new Request("http://localhost/api/sweep", { method: "POST" }));
+      const manual = () => postSweep(new Request("http://localhost/api/sweep", {
+        method: "POST", headers: { Authorization: "Bearer manual-benchmark" },
+      }));
       await measure("POST /api/sweep fixture", n, async () => {
         const result = await manual();
         assert.equal(result.status, 200);

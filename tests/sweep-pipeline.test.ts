@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFeed, saveBoard } from "../lib/db";
+import { claimSweep, readFeed, releaseSweep, saveBoard, scheduledSweepCompleted } from "../lib/db";
 import { boardIds } from "../lib/model";
 import { normalize } from "../lib/normalize";
 import { sweep } from "../lib/sweep";
@@ -66,4 +66,59 @@ test("a sweep keeps the most severe copy of a repeated notice and flags notices 
     { board: "DE", id: "1", critical: true, category: "Critical" },
     { board: "DE", id: "2", critical: false, category: "Maintenance" },
   ]);
+});
+
+test("the overall deadline aborts a paginated board, keeps finished writes and releases the scheduled sweep", { timeout: 10_000 }, async (t) => {
+  await useTestDatabase("ebb-sweep-timeout-", t);
+  const env = process.env;
+  process.env = { ...env, SWEEP_TIMEOUT_MS: "5000" };
+  t.after(() => { process.env = env; });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const at = "2026-11-25T15:05:00.000Z";
+  await saveBoard([normalize({
+    board: "CG", pipeline: "Carlsbad Gateway", id: "old", title: "Stored notice", sourceType: "Critical", critical: true,
+    postedAt: at, effectiveFrom: at, effectiveThrough: null, sourceUrl: "https://example.org/old", body: "Body",
+  })], { board: "CG", lastAttempt: at, lastSuccess: at, error: null, count: 1 });
+
+  const waiting = Promise.withResolvers<void>();
+  let paged = 0;
+  let cancelled = false;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (!url.includes("tspno=701")) throw new Error("connection refused");
+    if (++paged === 1) return Response.json({ Total: 200, Data: [{
+      NoticeId: 1, NoticeSubject: "Unsaved notice", NoticeSubType: null, NoticeCategoryDesc: "Critical",
+      NoticeText: "<p>Body</p>", PostDatetime: at, NoticeEffDatetime: at, NoticeEndDatetime: "", ActionURL: "/1",
+    }] });
+    const signal = init.signal;
+    assert.ok(signal);
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener("abort", () => {
+        cancelled = true;
+        reject(signal.reason);
+      }, { once: true });
+      waiting.resolve();
+    });
+  });
+
+  const slot = "2026-11-25T15:00:00.000Z";
+  const running = sweep({ slot });
+  await waiting.promise;
+  while (!(await readFeed()).status.some(({ board }) => board === "DE")) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  t.mock.timers.tick(5000);
+  const report = await running;
+  assert.ok("status" in report);
+  assert.equal(report.timedOut, true);
+  assert.equal(report.status.find(({ board }) => board === "CG")?.error, "Sweep time limit exceeded.");
+  assert.equal(cancelled, true);
+  assert.equal(paged, 2);
+  const feed = await readFeed();
+  assert.deepEqual(feed.notices.map(({ id }) => id), ["old"]);
+  assert.equal(feed.status.find(({ board }) => board === "CG")?.lastAttempt, at);
+  assert.match(feed.status.find(({ board }) => board === "DE")?.error ?? "", /connection refused/);
+  assert.equal(await scheduledSweepCompleted(slot), false);
+  assert.equal(await claimSweep("after-timeout"), true);
+  await releaseSweep("after-timeout");
 });
