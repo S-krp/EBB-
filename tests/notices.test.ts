@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { RawNotice } from "../lib/model";
 import { countNonLiftedOfos } from "../lib/notice-status";
 import { normalize, noticeDate } from "../lib/normalize";
-import { isScheduledHour, nextSweep } from "../lib/schedule";
+import { isScheduledHour, nextSweep, scheduledSweepSlot } from "../lib/schedule";
 import { crons } from "../vercel.json";
 
 const notice: RawNotice = {
@@ -128,4 +128,14 @@ test("Vercel uses daily-only jobs and runs the four Central sweeps in CST and CD
       assert.deepEqual(active, expected);
     }
   }
+});
+
+test("scheduled catch-up resolves the most recent Central slot across offsets and midnight", () => {
+  assert.equal(scheduledSweepSlot(new Date("2026-07-01T16:50:00Z")), "2026-07-01T14:00:00.000Z");
+  assert.equal(scheduledSweepSlot(new Date("2026-11-29T22:07:20Z")), "2026-11-29T19:00:00.000Z");
+  assert.equal(scheduledSweepSlot(new Date("2026-11-25T06:15:00Z")), "2026-11-25T04:00:00.000Z");
+  assert.equal(scheduledSweepSlot(new Date("2026-11-25T07:29:59Z")), "2026-11-25T04:00:00.000Z");
+  assert.equal(scheduledSweepSlot(new Date("2026-11-25T07:30:00Z")), null);
+  assert.equal(scheduledSweepSlot(new Date("2026-11-25T14:59:59Z")), null);
+  assert.equal(scheduledSweepSlot(new Date("2026-11-25T15:00:00Z")), "2026-11-25T15:00:00.000Z");
 });

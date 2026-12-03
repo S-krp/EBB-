@@ -12,7 +12,8 @@ sweep().then((report) => {
     return;
   }
   console.table(report.status.map(({ board, count, error }) => ({ board, count, error })));
-  if (report.status.some(({ error }) => error)) process.exitCode = 1;
+  if (report.timedOut) console.error("Sweep time limit exceeded.");
+  if (report.timedOut || report.status.some(({ error }) => error)) process.exitCode = 1;
 }).catch((error) => {
   console.error(error);
   process.exitCode = 1;
