@@ -285,14 +285,17 @@ test("OFO bodies support PID filtering in the notice and recent feeds without ch
     },
   });
   await tracker.observe(notices, [], now);
+  await tracker.deliver();
   const recent = await tracker.observe([], [], now + 1000);
+  await tracker.deliver();
   assert.equal(matchesPid(notices[0], pids), true);
   assert.equal(matchesPid(recent[0], pids), true);
   assert.equal(posts.length, 1);
   assert.equal(Object.hasOwn(posts[0], "body"), false);
 });
 
-test("webhook retries failures, deduplicates OFOs and emits capacity deltas once", async () => {
+test("webhook retries failures, deduplicates OFOs and emits capacity deltas once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now });
   const posts = [];
   const tracker = alertTracker({
     webhookUrl: sourceUrl,
@@ -308,14 +311,19 @@ test("webhook retries failures, deduplicates OFOs and emits capacity deltas once
   const old = { edgeId: "php-katy-oasis", oac: 60, asOf: iso(now), sourceUrl };
   const latest = { ...old, oac: 40, asOf: iso(now + 2000) };
   await tracker.observe([notice], [old], now);
+  await tracker.deliver();
+  t.mock.timers.tick(60_000);
   const alerts = await tracker.observe([notice], [latest], now + 2000);
+  await tracker.deliver();
   await tracker.observe([notice], [old], now + 3000);
+  await tracker.deliver();
   assert.deepEqual(posts.map(({ type, delta }) => [type, delta]), [["ofo", undefined], ["ofo", undefined], ["capacity", -20]]);
   assert.equal(posts[0].id, posts[1].id);
   assert.equal(alerts.length, 2);
 });
 
-test("permanent webhook rejection does not block later alerts", async () => {
+test("permanent webhook rejection does not block later alerts", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now });
   const posts = [];
   const statuses = [422, 429, 204, 204];
   const tracker = alertTracker({
@@ -328,15 +336,53 @@ test("permanent webhook rejection does not block later alerts", async () => {
   });
   const notices = ["rejected", "rate-limited", "following"].map((key) => ({ key }));
   await tracker.observe(notices, [], now);
-  assert.deepEqual(posts, ["rejected", "rate-limited"]);
+  await tracker.deliver();
+  assert.deepEqual(posts, ["rejected", "rate-limited", "following"]);
+  t.mock.timers.tick(60_000);
   await tracker.observe(notices, [], now + 2000);
-  assert.deepEqual(posts, ["rejected", "rate-limited", "rate-limited", "following"]);
+  await tracker.deliver();
+  assert.deepEqual(posts, ["rejected", "rate-limited", "following", "rate-limited"]);
+});
+
+test("a retryable head failure lets later alerts through and backs off per alert", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const posts = [];
+  const warnings = [];
+  const statuses = [503, 204, 503, 204];
+  const tracker = alertTracker({
+    webhookUrl: sourceUrl,
+    fetcher: async (_, options) => {
+      posts.push(JSON.parse(options.body).id);
+      return new Response(null, { status: statuses.shift() });
+    },
+    log: { info() {}, warn: (message) => warnings.push(message) },
+  });
+  await tracker.deliver();
+  assert.deepEqual(posts, []);
+  tracker.observe([{ key: "first" }, { key: "second" }], [], now);
+  await tracker.deliver();
+  assert.deepEqual(posts, ["ofo:first", "ofo:second"]);
+  t.mock.timers.tick(59_999);
+  await tracker.deliver();
+  assert.equal(posts.length, 2);
+  t.mock.timers.tick(1);
+  await tracker.deliver();
+  assert.equal(posts.length, 3);
+  t.mock.timers.tick(119_999);
+  await tracker.deliver();
+  assert.equal(posts.length, 3);
+  t.mock.timers.tick(1);
+  await tracker.deliver();
+  await tracker.deliver();
+  assert.deepEqual(posts, ["ofo:first", "ofo:second", "ofo:first", "ofo:first"]);
+  assert.equal(warnings.length, 2);
 });
 
 test("unconfigured webhook writes a dry-run alert without networking", async () => {
   const messages = [];
   const tracker = alertTracker({ fetcher: () => assert.fail("Unexpected network call"), log: { info: (...args) => messages.push(args), warn() {} } });
   await tracker.observe([{ key: "PHP:1", title: "OFO" }], [], now);
+  await tracker.deliver();
   assert.equal(messages[0][0], "[v2 alert dry-run]");
   assert.equal(JSON.parse(messages[0][1]).id, "ofo:PHP:1");
 });
