@@ -38,10 +38,10 @@ Settings are documented in [`.env.example`](.env.example). CI runs `npm run lint
 ### Railway (Docker)
 
 1. Deploy this GitHub repository as a service. Railway uses `railway.json` and the included `Dockerfile`.
-2. Attach a Railway PostgreSQL service and set `DATABASE_URL` to its connection string. Alternatively, for a single replica, mount a volume at `/app/.data` and leave `DATABASE_URL` unset. Persist the volume across deployments and make it writable by the container's `node` user.
+2. Attach a Railway PostgreSQL service and set `DATABASE_URL` (or `POSTGRES_URL`) to its connection string. Railway deployments require PostgreSQL and do not fall back to SQLite.
 3. Under **Networking**, generate a Railway domain; no custom domain is required. Open it and click **Run sweep** to populate a new database. Railway checks database readiness at `/api/health` before routing traffic to the new deployment. The in-process schedule is enabled by default.
 
-The default image runs the standalone server. To run `npm run renormalize` in Docker, build the maintenance image with `docker build --target maintenance -t ebb-maintenance .` and run it with the same database settings or SQLite volume as the application. For example, with `DATABASE_URL` already exported in your shell: `docker run --rm -e DATABASE_URL ebb-maintenance`.
+The default image runs the standalone server. To run `npm run renormalize` in Docker, build the maintenance image with `docker build --target maintenance -t ebb-maintenance .` and run it with the same database settings as the application. For example, with `DATABASE_URL` already exported in your shell: `docker run --rm -e DATABASE_URL ebb-maintenance`.
 
 ### Vercel
 
