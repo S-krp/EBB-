@@ -48,7 +48,7 @@ export async function sweep({ manual = false, slot }: { manual?: boolean; slot?:
       const timedOut = { board, count: 0, lastAttempt, lastSuccess: null, error: timeoutError.message };
       if (expired()) return timedOut;
       const unique = new Map<string, Notice>();
-      const result = await scrapeBoard(board, signal).catch((error: unknown) => ({
+      const result = await scrapeBoard(board, { signal, expired }).catch((error: unknown) => ({
         notices: [], errors: [error instanceof Error ? error.message : String(error)],
       }));
       for (const raw of result.notices) {

@@ -122,3 +122,40 @@ test("the overall deadline aborts a paginated board, keeps finished writes and r
   assert.equal(await claimSweep("after-timeout"), true);
   await releaseSweep("after-timeout");
 });
+
+test("elapsed time stops pagination even before the abort timer fires", { timeout: 10_000 }, async (t) => {
+  await useTestDatabase("ebb-sweep-elapsed-", t);
+  const env = process.env;
+  process.env = { ...env, SWEEP_TIMEOUT_MS: "5000" };
+  t.after(() => { process.env = env; });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  let pages = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const signal = init.signal!;
+    if (!url.includes("tspno=701")) {
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+    if (++pages > 1) throw new Error("A new page was requested after the deadline");
+    const page = { Total: 200, Data: [{
+      NoticeId: 1, NoticeSubject: "First page", NoticeSubType: null, NoticeCategoryDesc: "Critical",
+      NoticeText: "<p>Body</p>", PostDatetime: "", NoticeEffDatetime: "", NoticeEndDatetime: "", ActionURL: "/1",
+    }] };
+    return Object.assign(Response.json(page), {
+      async json() {
+        assert.equal(signal.aborted, false);
+        elapsed = 5000;
+        return page;
+      },
+    });
+  });
+
+  const report = await sweep();
+  assert.ok("status" in report);
+  assert.equal(pages, 1);
+  assert.equal(report.timedOut, true);
+  assert.equal(report.status.find(({ board }) => board === "CG")?.error, "Sweep time limit exceeded.");
+});
