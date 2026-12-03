@@ -6,6 +6,7 @@ import { createFeedRefresh } from "../lib/feed-refresh";
 import { boardIds, boards, categories, type Category, type Notice, type NoticeBlock, type Snapshot } from "../lib/model";
 import { emptyNoticeFilters, filterNotices, hasInvertedRange, indexNotices, readNoticeFilters, writeNoticeFilters, type NoticeFilters } from "../lib/notice-filters";
 import { countNonLiftedOfos, isLifted } from "../lib/notice-status";
+import { httpNoticeUrl } from "../lib/notice-url";
 
 const timezone = "America/Chicago";
 const dayFormat = new Intl.DateTimeFormat("en-US", { timeZone: timezone, month: "short", day: "numeric", year: "numeric" });
@@ -44,12 +45,13 @@ function Badge({ notice }: { notice: Notice }) {
 }
 
 function Source({ url, title }: { url: string; title: string }) {
-  if (!url) return null;
-  return <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open source for ${title}`} className="inline-flex items-center gap-1.5 text-xs font-medium text-soft hover:text-signal">Source <ArrowUpRight size={13} /></a>;
+  const href = httpNoticeUrl(url)?.href;
+  if (!href) return null;
+  return <a href={href} target="_blank" rel="noopener noreferrer" aria-label={`Open source for ${title}`} className="inline-flex items-center gap-1.5 text-xs font-medium text-soft hover:text-signal">Source <ArrowUpRight size={13} /></a>;
 }
 
-function NoticeBody({ notice }: { notice: Notice }) {
-  if (!notice.bodyBlocks?.length) return <p className="whitespace-pre-wrap wrap-anywhere">{notice.body || (notice.sourceUrl ? "The board did not publish inline notice text. Open the original posting for details or attachments." : "The board did not publish inline notice text.")}</p>;
+function NoticeBody({ notice, hasSource }: { notice: Notice; hasSource: boolean }) {
+  if (!notice.bodyBlocks?.length) return <p className="whitespace-pre-wrap wrap-anywhere">{notice.body || (hasSource ? "The board did not publish inline notice text. Open the original posting for details or attachments." : "The board did not publish inline notice text.")}</p>;
   return <NoticeBlocks blocks={notice.bodyBlocks} title={notice.title} />;
 }
 
@@ -72,6 +74,7 @@ function Drawer({ notice, position, total, step, close }: { notice: Notice; posi
   const [formatted, setFormatted] = useState<{ key: string; blocks?: NoticeBlock[]; failed: boolean } | null>(null);
   const key = `${noticeKey(notice)}|${notice.hash}`;
   const content = formatted?.key === key ? formatted : null;
+  const sourceHref = httpNoticeUrl(notice.sourceUrl)?.href;
   useEffect(() => {
     const controller = new AbortController();
     const url = `/api/notices/${notice.board}/${encodeURIComponent(notice.id)}?${new URLSearchParams({ pipeline: notice.pipeline, hash: notice.hash })}`;
@@ -116,11 +119,11 @@ function Drawer({ notice, position, total, step, close }: { notice: Notice; posi
       <h3 className="mb-3 text-sm font-bold">Notice text</h3>
       <div className="text-base leading-relaxed text-slate-200" aria-busy={!content}>
         {!content ? <p className="text-soft" role="status">Loading formatted notice…</p> : <>
-          {content.failed && <p role="status" className="mb-3 text-sm text-amber-200">Formatting is unavailable. Showing plain text; open the original posting for the source layout.</p>}
-          <NoticeBody notice={{ ...notice, bodyBlocks: content.blocks }} />
+          {content.failed && <p role="status" className="mb-3 text-sm text-amber-200">Formatting is unavailable. Showing plain text{sourceHref ? "; open the original posting for the source layout." : "."}</p>}
+          <NoticeBody notice={{ ...notice, bodyBlocks: content.blocks }} hasSource={!!sourceHref} />
         </>}
       </div>
-      {notice.sourceUrl && <a href={notice.sourceUrl} target="_blank" rel="noopener noreferrer" className="mt-8 inline-flex items-center gap-2 rounded-md border border-line px-3 py-2 text-sm font-bold text-signal hover:bg-inset">Open original posting <ExternalLink size={14} /></a>}
+      {sourceHref && <a href={sourceHref} target="_blank" rel="noopener noreferrer" className="mt-8 inline-flex items-center gap-2 rounded-md border border-line px-3 py-2 text-sm font-bold text-signal hover:bg-inset">Open original posting <ExternalLink size={14} /></a>}
     </div>
   </dialog>;
 }
