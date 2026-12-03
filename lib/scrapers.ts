@@ -3,6 +3,7 @@ import { contentFrom, noticeContent } from "./notice-content";
 import { DateTime } from "luxon";
 import { boards, type BoardId, type RawNotice } from "./model";
 import { centralZone, noticeDate, transwesternEndDate } from "./normalize";
+import { httpNoticeUrl } from "./notice-url";
 
 type Result = { notices: RawNotice[]; errors: string[] };
 type Collect = (label: string, run: () => Promise<RawNotice[]>) => Promise<void>;
@@ -25,6 +26,11 @@ const isWhiteWater = (board: BoardId): board is WhiteWaterBoard => board in whit
 const northern = "https://www.northernnaturalgas.com";
 const trellis = "https://trellis-agora.trellisenergy.com/ptms";
 const linkRouteCodes: Record<string, string> = { AGT: "AG", EHP: "EG", ETNG: "ET", MBHP: "MB", SGSC: "SG" };
+
+function boardNoticeUrl(value: unknown, base: string) {
+  const url = httpNoticeUrl(value, base);
+  return url && url.host === new URL(base).host && !url.username && !url.password ? url.href : "";
+}
 
 export async function mapLimited<T>(items: readonly T[], concurrency: number, run: (item: T) => Promise<void>, expired?: () => boolean) {
   let index = 0;
@@ -95,8 +101,9 @@ async function scrapeTransfer(board: TransferBoard, { collect, request, expired 
         const read = (field: string) => $(row).find(`td.${field}`).text().trim();
         const id = read("noticeId");
         return collect(id, async () => {
-          const sourceUrl = new URL($(row).find("td.noticeId a").attr("href")!, transfer).href;
-          const detail = load(await (await request(sourceUrl)).text());
+          const sourceUrl = boardNoticeUrl($(row).find("td.noticeId a").attr("href"), transfer);
+          if (!sourceUrl) throw new Error("Invalid notice URL");
+          const detail = load(await (await request(sourceUrl, { redirect: "error" })).text());
           const bodyLabel = detail(".modal-body td").filter((_, cell) => {
             const label = detail(cell);
             return label.text().trim() === "Notice Text:" || label.children("p").first().text().trim() === "Notice Text:";
@@ -227,7 +234,8 @@ async function scrapeWhiteWater(board: WhiteWaterBoard, { collect, request, expi
             board, pipeline: boards[board].name, id: String(notice.NoticeId), title: notice.NoticeSubject,
             sourceType: notice.NoticeSubType || notice.NoticeCategoryDesc || "", critical: critical === "Y", postedAt: noticeDate(notice.PostDatetime),
             effectiveFrom: noticeDate(notice.NoticeEffDatetime), effectiveThrough: noticeDate(notice.NoticeEndDatetime),
-          sourceUrl: whitewaterPublicPages.has(board) ? new URL(notice.ActionURL, whitewater).href : "", ...contentFrom(notice.NoticeText ?? ""),
+            sourceUrl: whitewaterPublicPages.has(board) ? boardNoticeUrl(notice.ActionURL, `${whitewater}/`) : "",
+            ...contentFrom(notice.NoticeText ?? ""),
           }]);
         }
         if (page * pageSize >= result.Total) break;
