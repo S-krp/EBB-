@@ -19,15 +19,33 @@ export const emptyNoticeFilters: NoticeFilters = {
   range: { start: "", end: "" },
 };
 
-const categorySearchText: Record<Category, string> = {
+export const categorySearchText: Record<Category, string> = {
   OFO: "OFO operational flow order",
   "Force Majeure": "Force Majeure fm",
   Maintenance: "Maintenance maint",
   Critical: "Critical crit",
   "Non-Critical": "",
 };
-const nonCriticalTerm = "noncritical";
+export const nonCriticalTerm = "noncritical";
 const nonCriticalPhrase = /\bnon(?:[ \t]+|-)critical\b/g;
+
+export function hasNonCriticalPhrase(text: string) {
+  return text.search(nonCriticalPhrase) !== -1;
+}
+
+export function noticeSearchTerms(query: string) {
+  return query.toLowerCase().replace(nonCriticalPhrase, nonCriticalTerm).trim().split(/\s+/).filter(Boolean);
+}
+
+const maxNoticeSearchLength = 200;
+const maxNoticeSearchTerms = 16;
+
+export function validateNoticeSearch(query: string): { error: string; terms?: never } | { terms: string[]; error?: never } {
+  if (query.length > maxNoticeSearchLength) return { error: `Search must be ${maxNoticeSearchLength} characters or fewer.` };
+  const terms = noticeSearchTerms(query);
+  if (terms.length > maxNoticeSearchTerms) return { error: `Search must contain ${maxNoticeSearchTerms} words or fewer.` };
+  return { terms };
+}
 
 const centralDate = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
@@ -51,7 +69,7 @@ export function indexNotices(notices: Notice[]) {
     return {
       notice,
       date: postedDate(notice.postedAt),
-      hasNonCriticalTerm: notice.category === "Non-Critical" || text.search(nonCriticalPhrase) !== -1,
+      hasNonCriticalTerm: notice.category === "Non-Critical" || hasNonCriticalPhrase(text),
       text,
     };
   });
@@ -64,7 +82,7 @@ export function hasInvertedRange({ start, end }: NoticeFilters["range"]) {
 export function filterNotices(index: ReturnType<typeof indexNotices>, filters: NoticeFilters) {
   const { query, pidQuery, pipelines, types, criticalOnly, range } = filters;
   if (hasInvertedRange(range)) return [];
-  const terms = query.toLowerCase().replace(nonCriticalPhrase, nonCriticalTerm).trim().split(/\s+/).filter(Boolean);
+  const terms = noticeSearchTerms(query);
   const pids = parsePids(pidQuery);
   const matches: Notice[] = [];
   for (const { notice, date, text, hasNonCriticalTerm } of index) {

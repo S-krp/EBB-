@@ -2,10 +2,10 @@
 
 import { Activity, AlertTriangle, ArrowDown, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, ExternalLink, LayoutGrid, List, Radio, RefreshCw, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { createFeedRefresh } from "../lib/feed-refresh";
-import { boardIds, boards, categories, type Category, type Notice, type NoticeBlock, type Snapshot } from "../lib/model";
-import { emptyNoticeFilters, filterNotices, hasInvertedRange, indexNotices, readNoticeFilters, writeNoticeFilters, type NoticeFilters } from "../lib/notice-filters";
-import { countNonLiftedOfos, isLifted } from "../lib/notice-status";
+import { createFeedRefresh, pagedFeedUrl, type DashboardFeed } from "../lib/feed-refresh";
+import { boardIds, boards, categories, type Category, type Notice, type NoticeBlock } from "../lib/model";
+import { emptyNoticeFilters, hasInvertedRange, readNoticeFilters, validateNoticeSearch, writeNoticeFilters, type NoticeFilters } from "../lib/notice-filters";
+import { isLifted } from "../lib/notice-status";
 
 const timezone = "America/Chicago";
 const manualSweepTokenKey = "ebb-manual-sweep-token";
@@ -68,7 +68,7 @@ function NoticeBlocks({ blocks, title }: { blocks: NoticeBlock[]; title: string 
     </div>)}</div>;
 }
 
-function Drawer({ notice, position, total, step, close }: { notice: Notice; position: number; total: number; step: (delta: number) => void; close: () => void }) {
+function Drawer({ notice, position, total, stepping, step, close }: { notice: Notice; position: number; total: number; stepping: boolean; step: (delta: number) => void; close: () => void }) {
   const element = useRef<HTMLDialogElement>(null);
   const [formatted, setFormatted] = useState<{ key: string; blocks?: NoticeBlock[]; failed: boolean } | null>(null);
   const key = `${noticeKey(notice)}|${notice.hash}`;
@@ -101,8 +101,8 @@ function Drawer({ notice, position, total, step, close }: { notice: Notice; posi
         <div className="font-mono text-xs tracking-widest wrap-anywhere text-signal">NOTICE / #{notice.id}</div>
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {position >= 0 && <span className="mr-1 font-mono text-xs text-faint">{position + 1} / {total}</span>}
-          <button type="button" onClick={() => step(-1)} disabled={position <= 0} aria-label="Previous notice" title="Previous notice (←)" className={pager}><ChevronLeft size={17} /></button>
-          <button type="button" onClick={() => step(1)} disabled={position < 0 || position >= total - 1} aria-label="Next notice" title="Next notice (→)" className={pager}><ChevronRight size={17} /></button>
+          <button type="button" onClick={() => step(-1)} disabled={stepping || position <= 0} aria-label="Previous notice" title="Previous notice (←)" className={pager}><ChevronLeft size={17} /></button>
+          <button type="button" onClick={() => step(1)} disabled={stepping || position < 0 || position >= total - 1} aria-label="Next notice" title="Next notice (→)" className={pager}><ChevronRight size={17} /></button>
           <button type="button" autoFocus onClick={() => element.current?.close()} aria-label="Close notice" className={pager}><X size={17} /></button>
         </div>
       </div>
@@ -160,13 +160,14 @@ function isNarrowView() {
 }
 
 export default function Dashboard() {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [result, setResult] = useState<{ url: string; data: DashboardFeed } | null>(null);
   const [feedError, setFeedError] = useState("");
   const [manualMessage, setManualMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const filterSearch = useSyncExternalStore(subscribeToFilterSearch, getFilterSearch, getServerFilterSearch);
   const filters = useMemo(() => readNoticeFilters(new URLSearchParams(filterSearch)), [filterSearch]);
   const { query, pidQuery, pipelines, types, criticalOnly, range } = filters;
+  const { error: searchError } = validateNoticeSearch(query);
   const invalidRange = hasInvertedRange(range);
   const isNarrow = useSyncExternalStore(subscribeToNarrowView, isNarrowView, () => false);
   const [chosenView, setView] = useState<"table" | "cards" | null>(null);
@@ -175,7 +176,11 @@ export default function Dashboard() {
   const opener = useRef<HTMLButtonElement | null>(null);
   const selectedLauncher = useRef<HTMLButtonElement>(null);
   const feedHeading = useRef<HTMLHeadingElement>(null);
-  const [page, setPage] = useState(1);
+  const drawerRequest = useRef<AbortController | null>(null);
+  const [stepping, setStepping] = useState(false);
+  const [pageState, setPageState] = useState({ filterSearch, page: 1 });
+  const page = pageState.filterSearch === filterSearch ? pageState.page : 1;
+  const setPage = (page: number) => setPageState({ filterSearch, page });
 
   function updateFilters(changes: Partial<NoticeFilters>) {
     const url = new URL(window.location.href);
@@ -185,12 +190,22 @@ export default function Dashboard() {
     setPage(1);
   }
 
-  const refresh = useMemo(() => createFeedRefresh(setSnapshot, setFeedError), []);
+  const offset = (page - 1) * pageSize;
+  const feedFilters = searchError ? { ...filters, query: "" } : filters;
+  const feedUrl = pagedFeedUrl(feedFilters, pageSize, offset);
+  const refresh = useMemo(() => createFeedRefresh<DashboardFeed>(
+    (data) => setResult({ url: feedUrl, data }), setFeedError, feedUrl,
+  ), [feedUrl]);
+  const currentRefresh = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
-    const initial = window.setTimeout(() => void refresh(), 0);
-    const interval = window.setInterval(() => void refresh(), 60_000);
-    return () => { window.clearTimeout(initial); window.clearInterval(interval); };
+    const controller = new AbortController();
+    const poll = () => refresh(controller.signal);
+    currentRefresh.current = poll;
+    const initial = window.setTimeout(() => void poll(), 0);
+    const interval = window.setInterval(() => void poll(), 60_000);
+    return () => { controller.abort(); window.clearTimeout(initial); window.clearInterval(interval); };
   }, [refresh]);
+  useEffect(() => () => drawerRequest.current?.abort(), []);
 
   async function runSweep() {
     const token = sessionStorage.getItem(manualSweepTokenKey) ?? window.prompt("Enter the manual sweep token.")?.trim();
@@ -212,42 +227,72 @@ export default function Dashboard() {
     } catch (error) {
       setManualMessage(error instanceof Error ? error.message : "Could not complete the sweep.");
     } finally {
-      await refresh();
+      await currentRefresh.current();
       setBusy(false);
     }
   }
 
-  const notices = useMemo(() => snapshot?.notices ?? [], [snapshot]);
-  const noticeIndex = useMemo(() => indexNotices(notices), [notices]);
-  const filtered = useMemo(() => filterNotices(noticeIndex, filters), [noticeIndex, filters]);
+  const snapshot = result?.data;
+  const active = result?.url === feedUrl ? result.data : null;
+  const total = active?.paging.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  if (active && page > pageCount) setPage(pageCount);
+  const visible = active?.notices ?? [];
+  const showPager = !!(active ?? snapshot)?.notices.length;
+  const canGoBack = !!active && page > 1;
+  const canGoForward = !!active && page < pageCount;
   const selectedKey = selected ? noticeKey(selected) : null;
-  const selectedIndex = selectedKey ? filtered.findIndex((notice) => noticeKey(notice) === selectedKey) : -1;
+  const selectedIndex = selectedKey ? visible.findIndex((notice) => noticeKey(notice) === selectedKey) : -1;
+  const selectedPosition = selectedIndex < 0 ? -1 : offset + selectedIndex;
   const openNotice = (notice: Notice, launcher: HTMLButtonElement | null) => {
     opener.current = launcher;
     setSelected(notice);
   };
   const closeDrawer = () => {
+    drawerRequest.current?.abort();
+    drawerRequest.current = null;
+    setStepping(false);
     const original = opener.current;
     (original?.isConnected ? original : selectedLauncher.current ?? feedHeading.current)?.focus();
     opener.current = null;
     setSelected(null);
   };
-  const stepSelected = (delta: number) => {
-    const next = filtered[selectedIndex + delta];
-    if (selectedIndex < 0 || !next) return;
-    setSelected(next);
-    setPage(Math.floor((selectedIndex + delta) / pageSize) + 1);
+  const stepSelected = async (delta: number) => {
+    const target = selectedPosition + delta;
+    if (selectedIndex < 0 || target < 0 || target >= total || drawerRequest.current) return;
+    const next = visible[selectedIndex + delta];
+    if (next) {
+      setSelected(next);
+      return;
+    }
+    const controller = new AbortController();
+    drawerRequest.current = controller;
+    setStepping(true);
+    try {
+      const response = await fetch(pagedFeedUrl(feedFilters, 1, target), { cache: "no-cache", signal: controller.signal });
+      if (!response.ok) throw new Error("Could not load the adjacent notice.");
+      const { notices } = await response.json() as DashboardFeed;
+      if (!controller.signal.aborted && notices[0]) {
+        setSelected(notices[0]);
+        setPage(Math.floor(target / pageSize) + 1);
+      }
+    } catch {
+      if (!controller.signal.aborted) setFeedError("Could not load the adjacent notice. Try again.");
+    } finally {
+      if (!controller.signal.aborted) {
+        drawerRequest.current = null;
+        setStepping(false);
+      }
+    }
   };
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const currentPage = Math.min(page, pageCount);
-  const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const hasFilters = !!(query || pidQuery || pipelines.length || types.length || criticalOnly || range.start || range.end);
+  const hasFeedFilters = !!(feedFilters.query || pidQuery || pipelines.length || types.length || criticalOnly || range.start || range.end);
+  const hasFilters = hasFeedFilters || !!searchError;
   const statusByBoard = new Map(snapshot?.status.map((item) => [item.board, item]));
   const successCount = snapshot?.status.filter((item) => item.lastSuccess && !item.error).length ?? 0;
   const metrics = [
-    { label: "Notices collected", count: notices.length, caption: "Across connected public boards", icon: List, color: "text-signal" },
-    { label: "Critical notices", count: notices.filter((notice) => notice.critical).length, caption: "Includes OFOs and force majeure", icon: AlertTriangle, color: "text-rose-300" },
-    { label: "Operational flow orders", count: countNonLiftedOfos(notices), caption: "Including published tolerances", icon: Activity, color: "text-amber-300" },
+    { label: "Notices collected", count: snapshot?.counts.total, caption: "Across connected public boards", icon: List, color: "text-signal" },
+    { label: "Critical notices", count: snapshot?.counts.critical, caption: "Includes OFOs and force majeure", icon: AlertTriangle, color: "text-rose-300" },
+    { label: "Operational flow orders", count: snapshot?.counts.ofos, caption: "Including published tolerances", icon: Activity, color: "text-amber-300" },
     { label: "Healthy boards", count: `${successCount} / ${boardIds.length}`, caption: "Based on the latest sweep", icon: Radio, color: "text-signal" },
   ];
 
@@ -298,7 +343,7 @@ export default function Dashboard() {
 
       <section aria-labelledby="notice-feed" className="overflow-hidden rounded-lg border border-line bg-panel">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-3 sm:gap-3 sm:px-4 sm:py-4">
-          <div className="flex items-center gap-2.5"><h2 id="notice-feed" ref={feedHeading} tabIndex={-1} className="text-base font-bold">Live Notice Feed</h2><span className="rounded-full bg-signal/10 px-2 py-0.5 font-mono text-xs text-signal">{filtered.length}</span></div>
+          <div className="flex items-center gap-2.5"><h2 id="notice-feed" ref={feedHeading} tabIndex={-1} className="text-base font-bold">Live Notice Feed</h2><span className="rounded-full bg-signal/10 px-2 py-0.5 font-mono text-xs text-signal">{total}</span></div>
           <div aria-label="Feed layout" className="flex rounded-md border border-line bg-inset p-0.5">
             {(["table", "cards"] as const).map((option) => {
               const Icon = option === "table" ? List : LayoutGrid;
@@ -308,7 +353,7 @@ export default function Dashboard() {
         </div>
         <div className="space-y-3 border-b border-line px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="relative min-w-40 flex-1"><span className="sr-only">Search notices</span><Search size={15} className="absolute top-2.5 left-3 text-faint" /><input type="search" placeholder="Search headlines, notice text, or IDs…" value={query} onChange={(event) => updateFilters({ query: event.target.value })} className={field + " w-full pl-9"} /></label>
+            <label className="relative min-w-40 flex-1"><span className="sr-only">Search notices</span><Search size={15} className="absolute top-2.5 left-3 text-faint" /><input type="search" placeholder="Search headlines, notice text, or IDs…" value={query} aria-invalid={!!searchError} aria-describedby={searchError ? "notice-search-error" : undefined} onChange={(event) => updateFilters({ query: event.target.value })} className={field + " w-full pl-9"} /></label>
             <label className="flex min-w-48 flex-1 items-center gap-2"><span className={heading}>PIDs</span><input type="search" placeholder="Separate PIDs with commas or spaces" value={pidQuery} onChange={(event) => updateFilters({ pidQuery: event.target.value })} className={field + " min-w-0 flex-1"} /></label>
             <span role="group" aria-label="Posted (CT)" className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <span className="flex items-center gap-2 text-xs text-soft"><CalendarDays size={15} className="shrink-0 text-faint" aria-hidden="true" />Posted (CT)</span>
@@ -319,6 +364,7 @@ export default function Dashboard() {
               </span>
             </span>
           </div>
+          {searchError && <p id="notice-search-error" role="alert" className="text-xs text-amber-200">{searchError} Showing notices without the text search.</p>}
           <div className="flex flex-wrap items-center gap-2"><span className={heading + " w-16"}>Pipeline</span>{boardIds.map((id) => <button key={id} type="button" aria-pressed={pipelines.includes(id)} onClick={() => updateFilters({ pipelines: toggle(pipelines, id) })} className={`rounded-md border px-2.5 py-1 text-xs ${pipelines.includes(id) ? "border-signal/50 bg-signal/10 font-bold text-signal" : "border-line text-soft hover:text-white"}`}>{boards[id].label}</button>)}</div>
           <div className="flex flex-wrap items-center gap-2"><span className={heading + " w-16"}>Type</span>
             <button type="button" aria-pressed={criticalOnly} onClick={() => updateFilters({ criticalOnly: !criticalOnly })} className={`rounded-md border px-2.5 py-1 text-xs ${criticalOnly ? "border-rose-400/40 bg-rose-400/10 text-rose-200" : "border-line text-soft hover:text-white"}`}>Critical only</button>
@@ -327,7 +373,7 @@ export default function Dashboard() {
           </div>
         </div>
         {invalidRange ? <p id="posted-range-error" role="alert" className="px-4 py-14 text-center text-sm text-amber-200">The Posted from date must be on or before the Posted through date.</p>
-        : !visible.length ? <div className="px-4 py-14 text-center text-sm text-soft">{snapshot ? hasFilters ? "No notices match these filters." : "No notices collected yet. Run a sweep to populate the feed." : feedError || "Loading the notice feed…"}</div>
+        : !visible.length ? <div className="px-4 py-14 text-center text-sm text-soft">{active ? hasFeedFilters ? "No notices match these filters." : "No notices collected yet. Run a sweep to populate the feed." : feedError || "Loading the notice feed…"}</div>
         : view === "table" ? <table className="w-full table-fixed text-left text-sm">
           <thead className={"border-b border-line bg-inset " + heading}><tr>
             <th scope="col" className="hidden w-[15%] px-4 py-3 lg:table-cell">Pipeline / ID</th>
@@ -360,16 +406,16 @@ export default function Dashboard() {
           <Badge notice={notice} />
           <div className="mt-auto flex flex-wrap justify-between gap-1 border-t border-line pt-2 text-xs text-soft"><span>Effective: {windowLabel(notice)}</span><span>Posted: {stamp(notice.postedAt)} CT</span><Source url={notice.sourceUrl} title={notice.title} /></div>
         </article>)}</div>}
-        {!!filtered.length && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-soft">
-          <span>{(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, filtered.length)} of {filtered.length} notices</span>
+        {showPager && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-soft">
+          <span>{active ? `${offset + 1}–${offset + visible.length} of ${total} notices` : ""}</span>
           <div className="flex gap-2">
-            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white disabled:opacity-40" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
-            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white disabled:opacity-40" disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</button>
+            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white aria-disabled:opacity-40" aria-disabled={!canGoBack} onClick={() => { if (canGoBack) setPage(page - 1); }}>Previous</button>
+            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white aria-disabled:opacity-40" aria-disabled={!canGoForward} onClick={() => { if (canGoForward) setPage(page + 1); }}>Next</button>
           </div>
         </div>}
       </section>
       <footer className="flex flex-wrap justify-between gap-2 text-xs text-faint"><span>EBB Watch · Public informational postings</span><span>All displayed times are Central Time · Verify critical details at the source.</span></footer>
     </main>
-    {selected && <Drawer notice={selected} position={selectedIndex} total={filtered.length} step={stepSelected} close={closeDrawer} />}
+    {selected && <Drawer notice={selected} position={selectedPosition} total={total} stepping={stepping} step={stepSelected} close={closeDrawer} />}
   </>;
 }

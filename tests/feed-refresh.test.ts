@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createFeedRefresh } from "../lib/feed-refresh";
+import { createFeedRefresh, pagedFeedUrl } from "../lib/feed-refresh";
 import type { Snapshot } from "../lib/model";
+import { emptyNoticeFilters } from "../lib/notice-filters";
 
 test("a delayed poll cannot overwrite a newer feed snapshot or show an obsolete error", async (t) => {
   const delayedSuccess = Promise.withResolvers<Response>();
@@ -43,4 +44,25 @@ test("an unchanged ETag keeps the current snapshot without parsing the body agai
   assert.deepEqual(requests.map(({ cache }) => cache), ["no-cache", "no-cache"]);
   assert.deepEqual(setSnapshot.mock.calls.map(({ arguments: args }) => args), [[current]]);
   assert.deepEqual(setFeedError.mock.calls.map(({ arguments: args }) => args), [[""], [""]]);
+});
+
+test("dashboard refresh requests one filtered page and ignores a canceled request", async (t) => {
+  const url = pagedFeedUrl({ ...emptyNoticeFilters, pipelines: ["EPNG"], types: ["OFO"], query: "meter" }, 25, 50);
+  const pending = Promise.withResolvers<Response>();
+  let requested: string | undefined;
+  t.mock.method(globalThis, "fetch", (url: string) => {
+    requested = url;
+    return pending.promise;
+  });
+  const apply = t.mock.fn();
+  const setError = t.mock.fn();
+  const controller = new AbortController();
+  const refresh = createFeedRefresh(apply, setError, url);
+  const request = refresh(controller.signal);
+  assert.equal(requested, "/api/feed?limit=25&offset=50&q=meter&board=EPNG&category=OFO");
+  controller.abort();
+  pending.resolve(Response.json({}));
+  await request;
+  assert.equal(apply.mock.callCount(), 0);
+  assert.equal(setError.mock.callCount(), 0);
 });

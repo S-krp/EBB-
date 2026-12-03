@@ -43,6 +43,8 @@ test("the feed answers unchanged polls with 304 and filters by board and categor
   assert.deepEqual(lifted.map(({ id, title, lifted }) => [id, title, lifted]).sort(), [
     ["1", "Operational Flow Order lifted", true], ["2", "Planned maintenance", false],
   ]);
+  const pagedOfo = await (await get("?category=OFO&limit=1")).json();
+  assert.equal(pagedOfo.notices[0].lifted, true);
 });
 
 test("successful sweeps prune notices that left the board and ended more than 90 days ago", async () => {
@@ -79,4 +81,74 @@ test("loads table blocks only for the selected notice, not the polling feed", as
   await saveBoard([updated], status);
   assert.equal((await detail(formatted.pipeline)).status, 409);
   assert.deepEqual(await (await detail(updated.pipeline, "EPNG", "8", updated.hash)).json(), { bodyBlocks: updated.bodyBlocks });
+});
+
+test("SQL pages have stable ties, whole-feed counts, and separate cache validators", async () => {
+  const postedAt = "2026-11-26T00:00:00.000Z";
+  const rows = ["page-c", "page-a", "page-b"].map((id) => notice(id, "Paged maintenance", postedAt));
+  await saveBoard(rows, status);
+  const getPage = (offset: number, etag?: string) => get(`?q=Paged+maintenance&category=Maintenance&board=EPNG&limit=2&offset=${offset}`, etag);
+  const first = await getPage(0);
+  const etag = first.headers.get("etag")!;
+  assert.equal((await getPage(0, etag)).status, 304);
+  const data = await first.json();
+  assert.deepEqual(data.notices.map(({ id }: { id: string }) => id), ["page-a", "page-b"]);
+  assert.deepEqual(data.paging, { limit: 2, offset: 0, total: 3, nextOffset: 2 });
+  assert.equal(data.counts.total, (await readFeed()).notices.length);
+  assert.equal(data.counts.ofos, 0);
+  assert.deepEqual(data.status, [status]);
+  const second = await getPage(2, etag);
+  assert.notEqual(second.headers.get("etag"), etag);
+  assert.equal(second.status, 200);
+  const last = await second.json();
+  assert.deepEqual(last.notices.map(({ id }: { id: string }) => id), ["page-c"]);
+  assert.deepEqual(last.paging, { limit: 2, offset: 2, total: 3, nextOffset: null });
+  assert.deepEqual((await (await getPage(4)).json()).paging, { limit: 2, offset: 4, total: 3, nextOffset: null });
+  const defaultPage = await (await get("?offset=0")).json();
+  assert.equal(defaultPage.paging.limit, 25);
+  const legacy = await (await get("?board=TW&board=EPNG&category=OFO&category=Maintenance")).json();
+  assert.equal(legacy.paging, undefined);
+  assert.equal(legacy.notices.length > last.notices.length, true);
+  for (const invalid of ["limit=0", "limit=101", "limit=1.5", "offset=-1", "offset=9007199254740992"]) {
+    assert.equal((await get(`?${invalid}`)).status, 400);
+  }
+});
+
+test("text, PID, critical and inclusive Central date filters run before paging", async () => {
+  const title = "Non-critical flow update";
+  const rows = [
+    { id: "exact", postedAt: "2026-03-08T06:00:00.000Z", body: "Meter AB_12-04 limited" },
+    { id: "partial", postedAt: "2026-03-09T04:59:59.999Z", body: "Meter AB_12-040 limited" },
+    { id: "late", postedAt: "2026-03-09T05:00:00.000Z", body: "Meter AB_12-04 limited" },
+    { id: "early", postedAt: "2026-03-08T05:59:59.999Z", body: "Meter AB_12-04 limited" },
+  ].map((row) => normalize({ ...notice(row.id, title), ...row, critical: true }));
+  await saveBoard(rows, { ...status, lastAttempt: "2026-03-10T00:00:00.000Z" });
+  const filters = "?q=EPNG+non+critical+LIMITED&pid=ab_12-04&critical=1&from=2026-03-08&through=2026-03-08&limit=1";
+  const data = await (await get(filters)).json();
+  assert.deepEqual(data.paging, { limit: 1, offset: 0, total: 1, nextOffset: null });
+  assert.equal(data.notices[0].id, "exact");
+});
+
+test("SQL text search accepts the full query within limits and rejects queries beyond them", async () => {
+  const word = "a".repeat(200);
+  const terms = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
+  const matching = normalize({ ...notice("search-bounds", "Search bounds"), body: `${terms} ${word}` });
+  const partial = normalize({ ...notice("partial-search-bounds", "Partial search bounds"), body: terms.slice(0, -3) });
+  await saveBoard([matching, partial], status);
+  const search = (q: string) => get(`?${new URLSearchParams({ q, limit: "1" })}`);
+  for (const valid of [word, terms]) {
+    const accepted = await search(valid);
+    assert.equal(accepted.status, 200);
+    const data = await accepted.json();
+    assert.equal(data.paging.total, 1);
+    assert.equal(data.notices[0].id, matching.id);
+  }
+  for (const [invalid, error] of [
+    [`${word}x`, "Search must be 200 characters or fewer."],
+    [`${terms} missing`, "Search must contain 16 words or fewer."],
+  ]) {
+    const rejected = await search(invalid);
+    assert.equal(rejected.status, 400);
+    assert.deepEqual(await rejected.json(), { error });
+  }
 });

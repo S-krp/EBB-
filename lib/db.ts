@@ -2,11 +2,16 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { and, eq, getTableColumns, inArray, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, count, eq, getTableColumns, inArray, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { drizzle as drizzleSqlite, type AsyncRemoteCallback } from "drizzle-orm/sqlite-proxy";
 import { drizzle as drizzlePg } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { DateTime } from "luxon";
+import { matchesPid, parsePids } from "../v2/lib/notice-pids.mjs";
+import type { FeedQuery } from "./feed";
 import type { BoardId, BoardStatus, Notice, NoticeBlock } from "./model";
+import { categorySearchText, hasInvertedRange, hasNonCriticalPhrase, nonCriticalTerm } from "./notice-filters";
+import { countNonLiftedOfos } from "./notice-status";
 import * as pg from "./schema-pg";
 import * as sqlite from "./schema-sqlite";
 
@@ -47,6 +52,10 @@ async function connect(sqliteInitBusyTimeout: number) {
   mkdirSync(dirname(filename), { recursive: true });
   const client = new DatabaseSync(filename);
   try {
+    client.function("ebb_lower", { deterministic: true }, (text) => String(text).toLowerCase());
+    client.function("ebb_noncritical", { deterministic: true }, (text) => Number(hasNonCriticalPhrase(String(text))));
+    client.function("ebb_pid_match", { deterministic: true }, (title, body, query) =>
+      Number(matchesPid({ title: String(title), body: String(body) }, parsePids(String(query)))));
     client.exec(`PRAGMA busy_timeout = ${sqliteInitBusyTimeout}; PRAGMA journal_mode = WAL;`);
     for (const statement of initialSchema) client.exec(statement);
     if (!(client.prepare("PRAGMA table_info(notices)").all() as { name: string }[]).some((column) => column.name === "body_blocks")) {
@@ -117,8 +126,8 @@ export async function checkDatabase() {
   }
 }
 
-function noticeOrder<T>(postedAt: T) {
-  return sql`coalesce(${postedAt}, '') desc`;
+function noticeOrder(table: typeof pg.notices | typeof sqlite.notices) {
+  return [sql`coalesce(${table.postedAt}, '') desc`, sql`${table.board}`, sql`${table.pipeline}`, sql`${table.id}`] as const;
 }
 
 const revisionKey = "revision";
@@ -145,11 +154,61 @@ function noticeColumns<T extends { bodyBlocks: unknown }>(columns: T, includeBod
   return includeBodyBlocks ? { ...summary, bodyBlocks } : summary;
 }
 
-async function selectNotices(includeBodyBlocks: boolean) {
+function feedWhere(table: typeof pg.notices | typeof sqlite.notices, kind: "pg" | "sqlite", query: FeedQuery) {
+  const predicates: SQL[] = [];
+  const { boards, categories, criticalOnly, range, terms } = query;
+  const dbValues = (values: Iterable<string>) => sql.join([...values].map((value) => sql`${value}`), sql`, `);
+  if (boards.length) predicates.push(sql`${table.board} in (${dbValues(boards)})`);
+  if (categories.length) predicates.push(sql`${table.category} in (${dbValues(categories)})`);
+  if (criticalOnly) predicates.push(eq(table.critical, 1));
+  if (hasInvertedRange(range)) return sql`1 = 0`;
+  const central = (date: string) => DateTime.fromISO(date, { zone: "America/Chicago" });
+  const timestamp = (value: unknown) => kind === "pg" ? sql`${value}::timestamptz` : sql`julianday(${value})`;
+  if (range.start) predicates.push(sql`${timestamp(table.postedAt)} >= ${timestamp(central(range.start).toUTC().toISO())}`);
+  if (range.end) predicates.push(sql`${timestamp(table.postedAt)} < ${timestamp(central(range.end).plus({ days: 1 }).toUTC().toISO())}`);
+  const pids = parsePids(query.pidQuery);
+  if (pids.size) {
+    predicates.push(kind === "sqlite" ? sql`ebb_pid_match(${table.title}, ${table.body}, ${query.pidQuery}) = 1` : sql`exists (
+      select 1 from regexp_matches(upper(${table.title} || ' ' || ${table.body}) collate "C",
+      '[A-Z0-9]+(?:[-_][A-Z0-9]+)*', 'g') as pid(parts) where parts[1] in (${dbValues(pids)})
+    )`);
+  }
+  if (terms.length) {
+    const aliases = sql.join(Object.entries(categorySearchText).map(([category, text]) => sql`when ${category} then ${text}`), sql` `);
+    const searchText = sql.join([
+      table.title, table.body, table.id, table.pipeline, table.board,
+      sql`(case ${table.category} ${aliases} else '' end)`,
+      sql`(case when ${table.critical} <> 0 then 'critical' else '' end)`,
+      sql`(case when ${table.emergency} <> 0 then 'emergency' else '' end)`,
+    ], kind === "pg" ? sql` || chr(10) || ` : sql` || char(10) || `);
+    const lower = kind === "pg" ? sql`lower(${searchText})` : sql`ebb_lower(${searchText})`;
+    for (const term of terms) {
+      const contains = kind === "pg" ? sql`strpos(${lower}, ${term}) > 0` : sql`instr(${lower}, ${term}) > 0`;
+      if (term === nonCriticalTerm) {
+        const phrase = kind === "pg"
+          ? sql`${lower} collate "C" ~ ${"(^|[^a-z0-9_])non([ \\t]+|-)critical($|[^a-z0-9_])"}`
+          : sql`ebb_noncritical(${lower}) = 1`;
+        predicates.push(or(contains, eq(table.category, "Non-Critical"), phrase)!);
+      } else predicates.push(contains);
+    }
+  }
+  return and(...predicates);
+}
+
+async function selectNotices(includeBodyBlocks: boolean, query?: FeedQuery) {
   const connection = await database();
-  const rows: (Omit<typeof sqlite.notices.$inferSelect, "bodyBlocks"> & { bodyBlocks?: string | null })[] = connection.kind === "pg"
-    ? await connection.db.select(noticeColumns(getTableColumns(pg.notices), includeBodyBlocks)).from(pg.notices).orderBy(noticeOrder(pg.notices.postedAt))
-    : await connection.db.select(noticeColumns(getTableColumns(sqlite.notices), includeBodyBlocks)).from(sqlite.notices).orderBy(noticeOrder(sqlite.notices.postedAt)).all();
+  const where = query && feedWhere(connection.kind === "pg" ? pg.notices : sqlite.notices, connection.kind, query);
+  const order = noticeOrder(connection.kind === "pg" ? pg.notices : sqlite.notices);
+  const page = query?.page;
+  const rows: (Omit<typeof sqlite.notices.$inferSelect, "bodyBlocks"> & { bodyBlocks?: string | null })[] = await (connection.kind === "pg"
+    ? (() => {
+      const select = connection.db.select(noticeColumns(getTableColumns(pg.notices), includeBodyBlocks)).from(pg.notices).where(where).orderBy(...order);
+      return page ? select.limit(page.limit).offset(page.offset) : select;
+    })()
+    : (() => {
+      const select = connection.db.select(noticeColumns(getTableColumns(sqlite.notices), includeBodyBlocks)).from(sqlite.notices).where(where).orderBy(...order);
+      return (page ? select.limit(page.limit).offset(page.offset) : select).all();
+    })());
   return rows.map(({ bodyBlocks, ...row }): Notice => ({
     ...row, ...(bodyBlocks ? { bodyBlocks: JSON.parse(bodyBlocks) } : {}),
     critical: Boolean(row.critical), emergency: Boolean(row.emergency), tolerances: JSON.parse(row.tolerances),
@@ -165,6 +224,37 @@ export function readNotices(revision: string, { includeBodyBlocks = true } = {})
     });
   }
   return cache.ebbFeed.notices;
+}
+
+export async function readNoticeFeed(revision: string, query: FeedQuery) {
+  const { boards, categories, terms, pidQuery, criticalOnly, range, page } = query;
+  if (!page && !boards.length && !categories.length && !terms.length && !pidQuery && !criticalOnly && !range.start && !range.end) {
+    return { notices: await readNotices(revision, { includeBodyBlocks: false }) };
+  }
+  if (!page) return { notices: await selectNotices(false, query) };
+
+  const connection = await database();
+  const table = connection.kind === "pg" ? pg.notices : sqlite.notices;
+  const where = feedWhere(table, connection.kind, query);
+  const allCounts = {
+    total: count(),
+    critical: sql<number>`count(case when ${table.critical} <> 0 then 1 end)`.mapWith(Number),
+  };
+  const [notices, [{ total }], [counts], ofos] = await Promise.all([
+    selectNotices(false, query),
+    connection.kind === "pg" ? connection.db.select({ total: count() }).from(pg.notices).where(where)
+      : connection.db.select({ total: count() }).from(sqlite.notices).where(where).all(),
+    connection.kind === "pg" ? connection.db.select(allCounts).from(pg.notices)
+      : connection.db.select(allCounts).from(sqlite.notices).all(),
+    connection.kind === "pg" ? connection.db.select({ title: pg.notices.title, category: pg.notices.category }).from(pg.notices).where(eq(pg.notices.category, "OFO"))
+      : connection.db.select({ title: sqlite.notices.title, category: sqlite.notices.category }).from(sqlite.notices).where(eq(sqlite.notices.category, "OFO")).all(),
+  ]);
+  const { offset, limit } = page;
+  return {
+    notices,
+    paging: { offset, limit, total, nextOffset: offset + limit < total ? offset + limit : null },
+    counts: { ...counts, ofos: countNonLiftedOfos(ofos) },
+  };
 }
 
 export async function readFeed() {

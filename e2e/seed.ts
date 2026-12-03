@@ -17,7 +17,11 @@ const notice = (board: BoardId, id: string, title: string, body: string, critica
 });
 
 const seeded: [BoardId, RawNotice[]][] = [
-  ["EPNG", [notice("EPNG", "e2e-ofo", "Operational Flow Order for the Permian area", "An operational flow order is in effect with a 5% imbalance tolerance.", true, 2)]],
+  ["EPNG", [
+    notice("EPNG", "e2e-ofo", "Operational Flow Order for the Permian area", "An operational flow order is in effect with a 5% imbalance tolerance.", true, 2),
+    ...Array.from({ length: 24 }, (_, index) =>
+      notice("EPNG", `e2e-${index}`, `Pipeline update ${index + 1}`, "Routine notice", false, index + 5)),
+  ]],
   ["TW", [notice("TW", "e2e-maint", "Planned maintenance at Station 9", "Station 9 compressor maintenance will reduce capacity through Friday.", false, 4)]],
 ];
 async function seed() {

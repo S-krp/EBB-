@@ -14,7 +14,9 @@ test("route scenarios show upcoming OFOs and capacity constraints before the Eve
   const notice = { board: "PHP", category: "OFO", sourceUrl: "https://example.com/board" };
   const katySegment = "php-katy-oasis";
   t.mock.method(globalThis, "fetch", async (url) => {
-    if (url === `${process.env.V1_NOTICE_FEED_URL}?category=OFO`) {
+    if (new URL(url).searchParams.get("category") === "OFO") {
+      assert.equal(new URL(url).origin + new URL(url).pathname, process.env.V1_NOTICE_FEED_URL);
+      assert.ok(new URL(url).searchParams.getAll("board").includes("PHP"));
       return Response.json({
         status: [{ board: "PHP", lastSuccess: iso(now) }],
         notices: [
@@ -101,7 +103,10 @@ test("API publishes refreshed snapshots while a webhook delivery pass is in flig
       posts.push(JSON.parse(options.body).id);
       return posts.length === 1 ? firstDelivery.promise : new Response(null, { status: 204 });
     }
-    assert.equal(url, `${vars.V1_NOTICE_FEED_URL}?category=OFO`);
+    const source = new URL(url);
+    assert.equal(source.origin + source.pathname, vars.V1_NOTICE_FEED_URL);
+    assert.equal(source.searchParams.get("category"), "OFO");
+    assert.ok(source.searchParams.getAll("board").includes("PHP"));
     return Response.json({
       status: [{ board: "PHP", lastSuccess: new Date().toISOString() }],
       notices: Array.from({ length: noticeCount }, (_, i) => ({
