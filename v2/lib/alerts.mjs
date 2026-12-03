@@ -20,7 +20,7 @@ export function alertTracker({ webhookUrl, fetcher = fetch, log = console } = {}
     },
     async observe(notices, capacity, now) {
       const observedAt = new Date(now).toISOString();
-      for (const { body, ...notice } of notices) add({ ...notice, id: `ofo:${notice.key}`, type: "ofo", observedAt }, body);
+      for (const { body, ...notice } of notices) if (!notice.lifted) add({ ...notice, id: `ofo:${notice.key}`, type: "ofo", observedAt }, body);
       for (const row of capacity) {
         const prior = previous.get(row.edgeId);
         if (prior && row.asOf <= prior.asOf) continue;

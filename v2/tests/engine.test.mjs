@@ -149,6 +149,32 @@ test("v1 feed reports partial coverage and keeps only relevant non-expired OFOs"
   assert.deepEqual(data.notices.map(({ key, upcoming }) => [key, upcoming]), [["PHP:1:OFO", true]]);
 });
 
+test("lifted OFOs stay listed as lifted but never become route cautions or alerts", async () => {
+  const notice = { board: "PHP", category: "OFO", sourceUrl };
+  const { notices } = await readNotices({}, new Set(["PHP"]), now, jsonFeed({
+    status: [{ board: "PHP", lastSuccess: iso(now - 2000) }],
+    notices: [
+      { ...notice, id: "1", title: "Operational Flow Order", lifted: false },
+      { ...notice, id: "2", title: "Operational Flow Order lifted" },
+      { ...notice, id: "3", title: "OFO update", lifted: true },
+      { ...notice, id: "4", title: "Rescinded OFO notice", lifted: false },
+    ],
+  }));
+  assert.deepEqual(notices.map(({ key, lifted }) => [key, lifted]), [
+    ["PHP:1:Operational Flow Order", false], ["PHP:2:Operational Flow Order lifted", true],
+    ["PHP:3:OFO update", true], ["PHP:4:Rescinded OFO notice", false],
+  ]);
+  const php = solve(corridorGraph, { ...input, origin: "waha" }).routes
+    .flatMap(({ segments }) => segments).find(({ id }) => id === "php-katy-oasis");
+  assert.deepEqual(php.ofos, []);
+  const withNotices = solve(corridorGraph, { ...input, origin: "waha" }, notices).routes
+    .flatMap(({ segments }) => segments).find(({ id }) => id === "php-katy-oasis");
+  assert.deepEqual(withNotices.ofos.map(({ key }) => key), ["PHP:1:Operational Flow Order", "PHP:4:Rescinded OFO notice"]);
+  const tracker = alertTracker({ log: { info() {}, warn() {} } });
+  const alerts = await tracker.observe(notices, [], now);
+  assert.deepEqual(alerts.map(({ id }) => id).sort(), ["ofo:PHP:1:Operational Flow Order", "ofo:PHP:4:Rescinded OFO notice"]);
+});
+
 test("feed timestamps are checked against receipt time, not request time", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const next = iso(now + 1000);
