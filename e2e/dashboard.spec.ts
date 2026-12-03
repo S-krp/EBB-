@@ -22,12 +22,27 @@ test("dashboard lists seeded notices, filters them and opens a notice", async ({
 });
 
 test("dashboard and notice drawer can move between SQL pages", async ({ page }) => {
+  const secondPage = Promise.withResolvers<void>();
+  await page.route("**/api/feed?limit=25&offset=25", async (route) => {
+    await secondPage.promise;
+    await route.continue();
+  });
   await page.goto("/");
   await expect(page.getByText("1–25 of 26 notices")).toBeVisible();
   const last = page.getByRole("button", { name: "Pipeline update 24", exact: true });
   await expect(last).toBeHidden();
-  await page.getByRole("button", { name: "Next", exact: true }).click();
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  await next.focus();
+  await next.press("Enter");
+  try {
+    await expect(page.getByText("Loading the notice feed…")).toBeVisible();
+    await expect(next).toBeDisabled();
+    await expect(next).toBeFocused();
+  } finally {
+    secondPage.resolve();
+  }
   await expect(page.getByText("26–26 of 26 notices")).toBeVisible();
+  await expect(next).toBeFocused();
   await last.click();
   await page.getByRole("button", { name: "Previous notice" }).click();
   const prior = page.getByRole("dialog", { name: "Pipeline update 23" });

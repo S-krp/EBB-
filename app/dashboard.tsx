@@ -227,6 +227,9 @@ export default function Dashboard() {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   if (active && page > pageCount) setPage(pageCount);
   const visible = active?.notices ?? [];
+  const showPager = !!(active ?? snapshot)?.notices.length;
+  const canGoBack = !!active && page > 1;
+  const canGoForward = !!active && page < pageCount;
   const selectedKey = selected ? noticeKey(selected) : null;
   const selectedIndex = selectedKey ? visible.findIndex((notice) => noticeKey(notice) === selectedKey) : -1;
   const selectedPosition = selectedIndex < 0 ? -1 : offset + selectedIndex;
@@ -390,11 +393,11 @@ export default function Dashboard() {
           <Badge notice={notice} />
           <div className="mt-auto flex flex-wrap justify-between gap-1 border-t border-line pt-2 text-xs text-soft"><span>Effective: {windowLabel(notice)}</span><span>Posted: {stamp(notice.postedAt)} CT</span><Source url={notice.sourceUrl} title={notice.title} /></div>
         </article>)}</div>}
-        {!!visible.length && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-soft">
-          <span>{offset + 1}–{offset + visible.length} of {total} notices</span>
+        {showPager && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-soft">
+          <span>{active ? `${offset + 1}–${offset + visible.length} of ${total} notices` : ""}</span>
           <div className="flex gap-2">
-            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white disabled:opacity-40" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white disabled:opacity-40" disabled={page >= pageCount} onClick={() => setPage(page + 1)}>Next</button>
+            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white aria-disabled:opacity-40" aria-disabled={!canGoBack} onClick={() => { if (canGoBack) setPage(page - 1); }}>Previous</button>
+            <button type="button" className="rounded border border-line px-2 py-1 hover:text-white aria-disabled:opacity-40" aria-disabled={!canGoForward} onClick={() => { if (canGoForward) setPage(page + 1); }}>Next</button>
           </div>
         </div>}
       </section>
