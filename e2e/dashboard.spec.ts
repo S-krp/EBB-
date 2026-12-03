@@ -84,8 +84,55 @@ test("dashboard keeps refreshing while explaining over-limit searches", async ({
   await page.keyboard.insertText(longSearch);
   await expect(search).toHaveValue(longSearch);
   await expect(search).toHaveAccessibleDescription("Search must be 200 characters or fewer. Showing notices without the text search.");
+  page.once("dialog", (dialog) => dialog.accept("test-sweep-token"));
   await page.getByRole("button", { name: "Run sweep" }).click();
   await page.getByText("Latest sweep error").click();
   await expect(page.getByText("Updated board status after sweep")).toBeVisible();
   expect(queries).toEqual(["", "Station 9", "", ""]);
+});
+
+test("manual sweep requests a token, forgets rejected tokens and reuses accepted ones", async ({ page }) => {
+  const sent: (string | null)[] = [];
+  await page.route("**/api/sweep", async (route) => {
+    const authorization = await route.request().headerValue("authorization");
+    sent.push(authorization);
+    if (authorization === "Bearer accepted-token") {
+      await route.fulfill({ json: { status: [] } });
+    } else {
+      await route.fulfill({ status: 401, json: { error: "Invalid manual sweep token." } });
+    }
+  });
+  await page.goto("/");
+  const sweep = page.getByRole("button", { name: "Run sweep" });
+  page.once("dialog", (dialog) => dialog.accept("rejected-token"));
+  await sweep.click();
+  await expect(page.getByText("Invalid manual sweep token.")).toBeVisible();
+
+  page.once("dialog", (dialog) => dialog.accept("accepted-token"));
+  await sweep.click();
+  await expect(page.getByText("Sweep completed.", { exact: true })).toBeVisible();
+
+  await page.reload();
+  await sweep.click();
+  await expect(page.getByText("Sweep completed.", { exact: true })).toBeVisible();
+  expect(sent).toEqual(["Bearer rejected-token", "Bearer accepted-token", "Bearer accepted-token"]);
+});
+
+test("manual sweep prompts again after a malformed token prevents the request", async ({ page }) => {
+  const sent: (string | null)[] = [];
+  await page.route("**/api/sweep", async (route) => {
+    sent.push(await route.request().headerValue("authorization"));
+    await route.fulfill({ json: { status: [] } });
+  });
+  await page.goto("/");
+  const sweep = page.getByRole("button", { name: "Run sweep" });
+  page.once("dialog", (dialog) => dialog.accept("“bad-token”"));
+  await sweep.click();
+  await expect(page.getByText("Could not send the manual sweep request. Check the token and try again.")).toBeVisible();
+  expect(sent).toEqual([]);
+
+  page.once("dialog", (dialog) => dialog.accept("corrected-token"));
+  await sweep.click();
+  await expect(page.getByText("Sweep completed.", { exact: true })).toBeVisible();
+  expect(sent).toEqual(["Bearer corrected-token"]);
 });

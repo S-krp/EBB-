@@ -8,6 +8,7 @@ import { emptyNoticeFilters, hasInvertedRange, readNoticeFilters, validateNotice
 import { isLifted } from "../lib/notice-status";
 
 const timezone = "America/Chicago";
+const manualSweepTokenKey = "ebb-manual-sweep-token";
 const dayFormat = new Intl.DateTimeFormat("en-US", { timeZone: timezone, month: "short", day: "numeric", year: "numeric" });
 const timeFormat = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" });
 
@@ -207,14 +208,22 @@ export default function Dashboard() {
   useEffect(() => () => drawerRequest.current?.abort(), []);
 
   async function runSweep() {
+    const token = sessionStorage.getItem(manualSweepTokenKey) ?? window.prompt("Enter the manual sweep token.")?.trim();
+    if (!token) return;
     setBusy(true);
     setManualMessage("");
     try {
-      const response = await fetch("/api/sweep", { method: "POST" });
+      const response = await fetch("/api/sweep", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => {
+        sessionStorage.removeItem(manualSweepTokenKey);
+        throw new Error("Could not send the manual sweep request. Check the token and try again.");
+      });
+      if (response.status === 401) sessionStorage.removeItem(manualSweepTokenKey);
+      else sessionStorage.setItem(manualSweepTokenKey, token);
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
       const failed = result.status.filter((board: { error: string | null }) => board.error).length;
-      setManualMessage(failed ? `Sweep completed with ${failed} board error${failed === 1 ? "" : "s"}.` : "Sweep completed.");
+      setManualMessage(result.timedOut ? "Sweep time limit exceeded." :
+        failed ? `Sweep completed with ${failed} board error${failed === 1 ? "" : "s"}.` : "Sweep completed.");
     } catch (error) {
       setManualMessage(error instanceof Error ? error.message : "Could not complete the sweep.");
     } finally {
