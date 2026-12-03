@@ -10,7 +10,7 @@ import { DateTime } from "luxon";
 import { matchesPid, parsePids } from "../v2/lib/notice-pids.mjs";
 import type { FeedQuery } from "./feed";
 import type { BoardId, BoardStatus, Notice, NoticeBlock } from "./model";
-import { categorySearchText, hasInvertedRange, hasNonCriticalPhrase, nonCriticalTerm, noticeSearchTerms } from "./notice-filters";
+import { categorySearchText, hasInvertedRange, hasNonCriticalPhrase, nonCriticalTerm } from "./notice-filters";
 import { countNonLiftedOfos } from "./notice-status";
 import * as pg from "./schema-pg";
 import * as sqlite from "./schema-sqlite";
@@ -156,7 +156,7 @@ function noticeColumns<T extends { bodyBlocks: unknown }>(columns: T, includeBod
 
 function feedWhere(table: typeof pg.notices | typeof sqlite.notices, kind: "pg" | "sqlite", query: FeedQuery) {
   const predicates: SQL[] = [];
-  const { boards, categories, criticalOnly, range } = query;
+  const { boards, categories, criticalOnly, range, terms } = query;
   const dbValues = (values: Iterable<string>) => sql.join([...values].map((value) => sql`${value}`), sql`, `);
   if (boards.length) predicates.push(sql`${table.board} in (${dbValues(boards)})`);
   if (categories.length) predicates.push(sql`${table.category} in (${dbValues(categories)})`);
@@ -173,7 +173,6 @@ function feedWhere(table: typeof pg.notices | typeof sqlite.notices, kind: "pg" 
       '[A-Z0-9]+(?:[-_][A-Z0-9]+)*', 'g') as pid(parts) where parts[1] in (${dbValues(pids)})
     )`);
   }
-  const terms = noticeSearchTerms(query.query);
   if (terms.length) {
     const aliases = sql.join(Object.entries(categorySearchText).map(([category, text]) => sql`when ${category} then ${text}`), sql` `);
     const searchText = sql.join([
@@ -228,8 +227,8 @@ export function readNotices(revision: string, { includeBodyBlocks = true } = {})
 }
 
 export async function readNoticeFeed(revision: string, query: FeedQuery) {
-  const { boards, categories, query: text, pidQuery, criticalOnly, range, page } = query;
-  if (!page && !boards.length && !categories.length && !text && !pidQuery && !criticalOnly && !range.start && !range.end) {
+  const { boards, categories, terms, pidQuery, criticalOnly, range, page } = query;
+  if (!page && !boards.length && !categories.length && !terms.length && !pidQuery && !criticalOnly && !range.start && !range.end) {
     return { notices: await readNotices(revision, { includeBodyBlocks: false }) };
   }
   if (!page) return { notices: await selectNotices(false, query) };

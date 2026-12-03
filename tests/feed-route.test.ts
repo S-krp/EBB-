@@ -123,3 +123,19 @@ test("text, PID, critical and inclusive Central date filters run before paging",
   assert.deepEqual(data.paging, { limit: 1, offset: 0, total: 1, nextOffset: null });
   assert.equal(data.notices[0].id, "exact");
 });
+
+test("SQL text search uses only the first 200 characters and eight terms", async () => {
+  const word = "a".repeat(200);
+  const terms = "alpha beta gamma delta epsilon zeta eta theta";
+  const matching = normalize({ ...notice("search-bounds", "Search bounds"), body: `${terms} ${word}` });
+  await saveBoard([matching], status);
+  const search = (q: string) => get(`?${new URLSearchParams({ q, limit: "1" })}`);
+  for (const [bounded, expanded] of [[word, `${word}x`], [terms, `${terms} missing`]]) {
+    const accepted = await search(bounded);
+    const capped = await search(expanded);
+    assert.equal(capped.headers.get("etag"), accepted.headers.get("etag"));
+    const data = await capped.json();
+    assert.equal(data.paging.total, 1);
+    assert.equal(data.notices[0].id, matching.id);
+  }
+});

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import type { BoardStatus } from "./model";
-import { readNoticeFilters } from "./notice-filters";
+import { noticeSearchTerms, readNoticeFilters } from "./notice-filters";
 
 const defaultLimit = 25;
 const maxLimit = 100;
+const maxSearchLength = 200;
+const maxSearchTerms = 8;
 
 export class InvalidFeedPage extends Error {}
 
@@ -25,7 +27,8 @@ export function readFeedQuery(params: URLSearchParams) {
     limit: pageNumber(params, "limit", defaultLimit, 1, maxLimit),
     offset: pageNumber(params, "offset", 0, 0, Number.MAX_SAFE_INTEGER - maxLimit),
   } : null;
-  return { boards, categories, query, pidQuery, criticalOnly, range, page };
+  const terms = noticeSearchTerms(query.slice(0, maxSearchLength)).slice(0, maxSearchTerms);
+  return { boards, categories, terms, pidQuery, criticalOnly, range, page };
 }
 
 export type FeedQuery = ReturnType<typeof readFeedQuery>;
