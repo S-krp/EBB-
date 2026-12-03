@@ -10,7 +10,7 @@ async function renormalize() {
   const { notices } = await readFeed();
   let updated = 0;
   for (const notice of notices) {
-    const end = notice.board === "TW" ? transwesternEndDate(notice.effectiveThrough) : notice.effectiveThrough;
+    const end = notice.board === "TW" || notice.board === "OPL" ? transwesternEndDate(notice.effectiveThrough) : notice.effectiveThrough;
     if (notice.board !== "LINK" && end === notice.effectiveThrough) continue;
     const next = normalize({ ...notice, critical: notice.board === "LINK" || notice.critical, effectiveThrough: end });
     if (await updateCachedNotice(notice.hash, next)) updated++;

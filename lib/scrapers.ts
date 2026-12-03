@@ -10,6 +10,9 @@ type KinderBoard = "EPNG" | "NGPL" | "GCX" | "PHP";
 
 const kinder = "https://pipeline2.kindermorgan.com";
 const transfer = "https://twtransfer.energytransfer.com";
+const transferAssets = ["TW", "OPL"] as const;
+type TransferBoard = typeof transferAssets[number];
+const isTransfer = (board: BoardId): board is TransferBoard => (transferAssets as readonly BoardId[]).includes(board);
 const enbridge = "https://infopost.enbridge.com";
 const whitewater = "https://web-prd.myquorumcloud.com/WWMPA1IPWS";
 const whitewaterTsps = { CG: 701, AB: 401, MXP: 502, WGS: 801 } as const;
@@ -69,16 +72,17 @@ async function scrapeKinder(board: KinderBoard, collect: Collect) {
   }
 }
 
-async function scrapeTransfer(collect: Collect) {
+async function scrapeTransfer(board: TransferBoard, collect: Collect) {
+  const label = boards[board].label;
   for (const section of ["critical", "non-critical", "planned-service-outage"]) {
     await collect(section, async () => {
-      const $ = load(await (await request(`${transfer}/ipost/notice/${section}?asset=TW`)).text());
+      const $ = load(await (await request(`${transfer}/ipost/notice/${section}?asset=${board}`)).text());
       const table = $("table").has("th.noticeId");
       if (!table.length) {
         // A section with no notices renders a header-less table holding a single "No Data to Display" cell.
         const empty = $("table td").filter((_, cell) => $(cell).text().trim() === "No Data to Display");
         if (empty.length) return [];
-        throw new Error("Transwestern notice table not found");
+        throw new Error(`${label} notice table not found`);
       }
       await mapLimited(table.find("tbody tr").has("td.noticeId a").toArray(), 4, (row) => {
         const read = (field: string) => $(row).find(`td.${field}`).text().trim();
@@ -90,7 +94,7 @@ async function scrapeTransfer(collect: Collect) {
             const label = detail(cell);
             return label.text().trim() === "Notice Text:" || label.children("p").first().text().trim() === "Notice Text:";
           }).first();
-          if (!bodyLabel.length) throw new Error("Transwestern notice body not found");
+          if (!bodyLabel.length) throw new Error(`${label} notice body not found`);
           bodyLabel.next().attr("data-notice-body", "");
           const content = noticeContent(detail, "[data-notice-body]");
           const body = content.body || bodyLabel.parent().nextAll("tr").toArray().flatMap((row) => {
@@ -100,7 +104,7 @@ async function scrapeTransfer(collect: Collect) {
             return value && (label === "Reason:" || label === "Location:") ? [`${label} ${value}`] : [];
           }).join("\n");
           return [{
-            board: "TW", pipeline: boards.TW.name, id, title: read("subject"), ...content, body, sourceUrl,
+            board, pipeline: boards[board].name, id, title: read("subject"), ...content, body, sourceUrl,
             sourceType: section === "planned-service-outage" ? "Planned service outage" : read("type"),
             critical: section === "critical", postedAt: noticeDate(read("postingDate")),
             effectiveFrom: noticeDate(read("effectiveDate")), effectiveThrough: transwesternEndDate(read("endDate")),
@@ -292,7 +296,7 @@ export async function scrapeBoard(board: BoardId): Promise<Result> {
     }
   };
   if (board === "LINK") await scrapeLink(collect);
-  else if (board === "TW") await scrapeTransfer(collect);
+  else if (isTransfer(board)) await scrapeTransfer(board, collect);
   else if (isWhiteWater(board)) await scrapeWhiteWater(board, collect);
   else if (board === "NNG") await scrapeNorthern(collect);
   else if (board === "DE") await scrapeDoubleE(collect);

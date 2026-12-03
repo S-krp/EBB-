@@ -22,14 +22,14 @@ Boards are independent: an upstream failure is shown in Board Status without cle
 | --- | --- |
 | EPNG, NGPL, GCX, PHP | Kinder Morgan public DART informational postings: Critical, Non-Critical, and Planned Service Outage; the first window rendered by each board's notice grid |
 | Enbridge LINK | LINK's public current Critical Notices listing and the per-pipeline notice body endpoint |
-| Transwestern | Energy Transfer iPost Critical, Non-Critical, and Planned Service Outage; current public listings |
+| Transwestern, Oasis Pipeline | Energy Transfer iPost Critical, Non-Critical, and Planned Service Outage (assets TW and OPL); current public listings |
 | Carlsbad Gateway, Agua Blanca, Matterhorn Express, Waha Gas Storage | WhiteWater's public Quorum Critical and Non-Critical notices with pagination (TSP 701, 401, 502 and 801). Quorum serves notice pages only for Carlsbad, so the other three show no source link |
 | Double E | The public Trellis infopost notice list, read with the anonymous session cookie the home page sets |
 | Northern Natural Gas | Public Critical and Non-Critical notice JSON, with each notice body from its detail endpoint |
 
 No login-walled boards are queried. The scraper captures the published inline text, not binary attachments; the original link is included for verification. Source timestamps without offsets are interpreted as Central Time. Notices are keyed by board, pipeline and notice ID; rows are only rewritten when their SHA-256 hash or derived fields change.
 
-After upgrading an existing database, run `npm run renormalize` once to refresh stored LINK and Transwestern notices that are no longer listed by their boards. Current listings are refreshed by the next sweep.
+After upgrading an existing database, run `npm run renormalize` once to refresh stored LINK, Transwestern and Oasis notices that are no longer listed by their boards. Current listings are refreshed by the next sweep.
 
 ## Deploy
 

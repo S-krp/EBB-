@@ -136,6 +136,31 @@ test("still reports a missing Transwestern notice table when the page has neithe
   assert.match(result.errors[0], /^critical: Transwestern notice table not found$/);
 });
 
+test("reads Oasis Pipeline notices from its own Energy Transfer iPost asset", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.match(url, /asset=OPL/);
+    if (url.includes("/show/")) return new Response(`<div class="modal-body"><table>
+      <tr><td>Notice Text:</td><td>Waha header maintenance.</td></tr>
+    </table></div>`);
+    const rows = url.includes("/critical?") ? `<tr><td class="noticeId">
+      <a href="/ipost/notice/show/55?asset=OPL">55</a></td><td class="subject">Waha maintenance</td>
+    </tr>` : "";
+    return new Response(`<table><thead><tr><th class="noticeId">Notice ID</th></tr></thead><tbody>${rows}</tbody></table>`);
+  });
+  const result = await scrapeBoard("OPL");
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.notices.map(({ board, pipeline, body, critical, sourceUrl }) => ({ board, pipeline, body, critical, sourceUrl })), [{
+    board: "OPL", pipeline: "Oasis Pipeline", body: "Waha header maintenance.", critical: true,
+    sourceUrl: "https://twtransfer.energytransfer.com/ipost/notice/show/55?asset=OPL",
+  }]);
+});
+
+test("names Oasis in its missing-table errors", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("<html><body><p>Service unavailable</p></body></html>"));
+  const result = await scrapeBoard("OPL");
+  assert.match(result.errors[0], /^critical: Oasis notice table not found$/);
+});
+
 test("falls back to the Carlsbad category when the board has no subtype", async (t) => {
   t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
     const critical = (options.body as URLSearchParams).get("CriticalNoticeCode");
