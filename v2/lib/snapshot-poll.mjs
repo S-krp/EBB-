@@ -11,4 +11,9 @@ export function nextPollDelay(asOf, now = Date.now()) {
   return Math.min(snapshotMaxAgeMs, Math.max(minDelayMs, due + 1_000));
 }
 
+/** Delay before polling when a hidden tab becomes visible again: immediately if the snapshot is already due. */
+export function resumeDelay(asOf, now = Date.now()) {
+  return Date.parse(asOf) + snapshotMaxAgeMs <= now ? 0 : nextPollDelay(asOf, now);
+}
+
 export { retryDelayMs };

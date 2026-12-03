@@ -5,7 +5,7 @@ import { cycleClock } from "../lib/cycles.mjs";
 import { dashboardTabs, tabForKey } from "../lib/dashboard-tabs.mjs";
 import { corridorGraph } from "../lib/graph.mjs";
 import { loadPidFilter, matchesPid, parsePids, savePidFilter } from "../lib/notice-pids.mjs";
-import { nextPollDelay, retryDelayMs } from "../lib/snapshot-poll.mjs";
+import { nextPollDelay, resumeDelay, retryDelayMs } from "../lib/snapshot-poll.mjs";
 
 const volumes = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const dateFormat = new Intl.DateTimeFormat("en-US", {
@@ -276,7 +276,7 @@ export default function Dashboard() {
     }
     function resume() {
       if (document.hidden) return clearTimeout(pollTimer);
-      schedule(latestAsOf ? nextPollDelay(latestAsOf) : 0);
+      schedule(latestAsOf ? resumeDelay(latestAsOf) : 0);
     }
     void poll();
     document.addEventListener("visibilitychange", resume);
