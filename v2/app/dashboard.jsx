@@ -5,6 +5,7 @@ import { cycleClock } from "../lib/cycles.mjs";
 import { dashboardTabs, tabForKey } from "../lib/dashboard-tabs.mjs";
 import { corridorGraph } from "../lib/graph.mjs";
 import { loadPidFilter, matchesPid, parsePids, savePidFilter } from "../lib/notice-pids.mjs";
+import { nextPollDelay, retryDelayMs } from "../lib/snapshot-poll.mjs";
 
 const volumes = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const dateFormat = new Intl.DateTimeFormat("en-US", {
@@ -249,20 +250,37 @@ export default function Dashboard() {
 
   useEffect(() => {
     const controller = new AbortController();
+    let pollTimer;
+    let latestAsOf;
+    function schedule(delay) {
+      clearTimeout(pollTimer);
+      if (!document.hidden) pollTimer = setTimeout(poll, delay);
+    }
     async function poll() {
+      let delay = retryDelayMs;
       try {
-        const response = await fetch("/api/engine", { signal: controller.signal });
+        const response = await fetch("/api/engine", { signal: controller.signal, cache: "no-cache" });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error);
-        setSnapshot(data);
+        if (data.asOf !== latestAsOf) {
+          latestAsOf = data.asOf;
+          setSnapshot(data);
+        }
         setFeedError("");
+        delay = nextPollDelay(data.asOf);
       } catch (error) {
-        if (!controller.signal.aborted) setFeedError(error.message || "Could not read corridor data.");
+        if (controller.signal.aborted) return;
+        setFeedError(error.message || "Could not read corridor data.");
       }
+      schedule(delay);
+    }
+    function resume() {
+      if (document.hidden) return clearTimeout(pollTimer);
+      schedule(latestAsOf ? nextPollDelay(latestAsOf) : 0);
     }
     void poll();
-    const pollTimer = setInterval(poll, 30_000);
-    return () => { controller.abort(); clearInterval(pollTimer); };
+    document.addEventListener("visibilitychange", resume);
+    return () => { controller.abort(); clearTimeout(pollTimer); document.removeEventListener("visibilitychange", resume); };
   }, []);
 
   function invalidateScenario() {

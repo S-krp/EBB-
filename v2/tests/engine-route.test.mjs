@@ -51,7 +51,14 @@ test("route scenarios show upcoming OFOs and capacity constraints before the Eve
     assert.equal(response.status, 200);
     return response.json();
   };
-  const snapshot = await (await GET()).json();
+  const initial = await GET(new Request("http://localhost/api/engine"));
+  const etag = initial.headers.get("ETag");
+  assert.ok(etag);
+  assert.match(initial.headers.get("Cache-Control"), /no-cache/);
+  const snapshot = await initial.json();
+  const unchanged = await GET(new Request("http://localhost/api/engine", { headers: { "If-None-Match": etag } }));
+  assert.equal(unchanged.status, 304);
+  assert.equal(await unchanged.text(), "");
   const first = await evaluate();
   assert.deepEqual(first.cycles, snapshot.cycles);
   assert.equal(first.cycles[0].name, "Evening");
@@ -69,6 +76,11 @@ test("route scenarios show upcoming OFOs and capacity constraints before the Eve
   const later = await evaluate();
   assert.equal(later.asOf, first.asOf);
   assert.deepEqual(php(later).ofos.map(({ title, upcoming }) => [title, upcoming]), [["Starts soon", false]]);
+
+  t.mock.timers.tick(20_000);
+  const refreshed = await GET(new Request("http://localhost/api/engine", { headers: { "If-None-Match": etag } }));
+  assert.equal(refreshed.status, 200);
+  assert.notEqual(refreshed.headers.get("ETag"), etag);
 });
 
 test("API publishes refreshed snapshots while a webhook delivery pass is in flight", async (t) => {
