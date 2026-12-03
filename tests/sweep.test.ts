@@ -1,13 +1,35 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { POST } from "../app/api/sweep/route";
 import { claimSweep, recordSweepFinish, releaseSweep, sweepCooldownSeconds } from "../lib/db";
 import { useTestDatabase } from "./test-db";
 
-test("prevents immediate anonymous re-sweeps and exposes Retry-After", async (t) => {
+function useSweepSecrets(t: TestContext, manual: string) {
+  const env = process.env;
+  process.env = { ...env, MANUAL_SWEEP_SECRET: manual, CRON_SECRET: "cron-only" };
+  t.after(() => { process.env = env; });
+}
+
+test("manual sweeps fail closed without a separate token and reject cross-site requests", async (t) => {
+  useSweepSecrets(t, "");
+  const request = (headers?: HeadersInit) => new Request("http://localhost/api/sweep", { method: "POST", headers });
+  const unconfigured = await POST(request());
+  assert.equal(unconfigured.status, 503);
+  assert.deepEqual(await unconfigured.json(), { error: "Manual sweeps are not configured." });
+
+  process.env.MANUAL_SWEEP_SECRET = "operator";
+  assert.equal((await POST(request())).status, 401);
+  assert.equal((await POST(request({ Authorization: "Bearer cron-only" }))).status, 401);
+  assert.equal((await POST(request({ Authorization: "Bearer intruder" }))).status, 401);
+  assert.equal((await POST(request({ Authorization: "Bearer invalid!" }))).status, 401);
+  assert.equal((await POST(request({ Authorization: "Bearer operator", "Sec-Fetch-Site": "cross-site" }))).status, 403);
+});
+
+test("prevents immediate re-sweeps and exposes Retry-After", async (t) => {
+  useSweepSecrets(t, "operator");
   await useTestDatabase("ebb-sweep-", t);
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-25T00:02:24.650Z") });
-  const request = new Request("http://localhost/api/sweep", { method: "POST" });
+  const request = new Request("http://localhost/api/sweep", { method: "POST", headers: { Authorization: "Bearer operator" } });
   assert.equal(await claimSweep("recent-run"), true);
   assert.equal((await POST(request)).status, 409);
   await recordSweepFinish();

@@ -19,7 +19,7 @@ export function solve(graph, input, notices = []) {
         return {
           id: edge.id, name: edge.name, required, capacity: edge.capacity, capacitySource: edge.capacitySource,
           constrained: edge.capacity !== null && required - edge.capacity > 1e-9,
-          ofos: notices.filter((notice) => edge.board && notice.board === edge.board),
+          ofos: notices.filter((notice) => !notice.lifted && edge.board && notice.board === edge.board),
         };
       }).reverse();
       const deliveredCost = (required * supplyPrice + transportCost) / demand;

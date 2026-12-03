@@ -1,3 +1,4 @@
+import nextServer from "next/server.js";
 import { cycleClock } from "../../../lib/cycles.mjs";
 import { engine } from "../../../lib/engine.mjs";
 import { solve } from "../../../lib/solver.mjs";
@@ -8,7 +9,11 @@ const headers = { "Cache-Control": "no-store" };
 
 export async function GET() {
   try {
-    return Response.json({ ...await engine().read(), cycles: cycleClock() }, { headers });
+    const current = engine();
+    const snapshot = await current.read();
+    const delivery = current.delivery();
+    nextServer.after(() => delivery);
+    return Response.json({ ...snapshot, cycles: cycleClock() }, { headers });
   } catch {
     return Response.json({ error: "The corridor graph is unavailable. Check the server graph configuration." }, { status: 503, headers });
   }
@@ -22,7 +27,10 @@ export async function POST(request) {
     return Response.json({ error: "Invalid solver request." }, { status: 400, headers });
   }
   try {
-    const snapshot = await engine().read();
+    const current = engine();
+    const snapshot = await current.read();
+    const delivery = current.delivery();
+    nextServer.after(() => delivery);
     const now = new Date();
     const notices = snapshot.notices
       .filter(({ effectiveThrough }) => !(Date.parse(effectiveThrough) < now.getTime()))
