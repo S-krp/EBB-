@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { and, eq, getTableColumns, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, count, eq, getTableColumns, lt, ne, or, sql } from "drizzle-orm";
 import { drizzle as drizzleSqlite, type AsyncRemoteCallback } from "drizzle-orm/sqlite-proxy";
 import { drizzle as drizzlePg } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -15,6 +15,7 @@ const initialSchema = [
     board TEXT NOT NULL, pipeline TEXT NOT NULL, notice_id TEXT NOT NULL, title TEXT NOT NULL, source_type TEXT NOT NULL,
     critical INTEGER NOT NULL, posted_at TEXT, effective_from TEXT, effective_through TEXT, source_url TEXT NOT NULL,
     body TEXT NOT NULL, hash TEXT NOT NULL, category TEXT NOT NULL, emergency INTEGER NOT NULL, tolerances TEXT NOT NULL,
+    last_seen_at TEXT,
     PRIMARY KEY (board, pipeline, notice_id)
   )`,
   `CREATE TABLE IF NOT EXISTS board_status (
@@ -24,7 +25,13 @@ const initialSchema = [
   `CREATE TABLE IF NOT EXISTS feed_meta (name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)`,
 ];
 
-export const retentionDays = 90;
+const defaultRetentionDays = 90;
+
+function retentionCutoff(lastAttempt: string) {
+  const configured = Number(process.env.NOTICE_RETENTION_DAYS);
+  const days = Number.isFinite(configured) && configured > 0 ? configured : defaultRetentionDays;
+  return new Date(Math.max(Date.parse("0000-01-01T00:00:00.000Z"), Date.parse(lastAttempt) - days * 86_400_000)).toISOString();
+}
 
 async function connect(sqliteInitBusyTimeout: number) {
   const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
@@ -35,6 +42,12 @@ async function connect(sqliteInitBusyTimeout: number) {
         await transaction`SELECT pg_advisory_xact_lock(662751904)`;
         for (const statement of initialSchema) await transaction.unsafe(statement);
         await transaction`ALTER TABLE notices ADD COLUMN IF NOT EXISTS body_blocks TEXT`;
+        const [column] = await transaction`SELECT 1 FROM pg_attribute
+          WHERE attrelid = 'notices'::regclass AND attname = 'last_seen_at' AND NOT attisdropped`;
+        if (!column) {
+          await transaction`ALTER TABLE notices ADD COLUMN last_seen_at TEXT`;
+          await transaction`UPDATE notices SET last_seen_at = ${new Date().toISOString()}`;
+        }
       });
       return { kind: "pg" as const, db: drizzlePg(client) };
     } catch (error) {
@@ -48,11 +61,17 @@ async function connect(sqliteInitBusyTimeout: number) {
   const client = new DatabaseSync(filename);
   try {
     client.exec(`PRAGMA busy_timeout = ${sqliteInitBusyTimeout}; PRAGMA journal_mode = WAL;`);
+    client.exec("BEGIN IMMEDIATE");
     for (const statement of initialSchema) client.exec(statement);
-    if (!(client.prepare("PRAGMA table_info(notices)").all() as { name: string }[]).some((column) => column.name === "body_blocks")) {
+    const columns = client.prepare("PRAGMA table_info(notices)").all();
+    if (!columns.some(({ name }) => name === "body_blocks")) {
       client.exec("ALTER TABLE notices ADD COLUMN body_blocks TEXT");
     }
-    client.exec("PRAGMA busy_timeout = 5000;");
+    if (!columns.some(({ name }) => name === "last_seen_at")) {
+      client.exec("ALTER TABLE notices ADD COLUMN last_seen_at TEXT");
+      client.prepare("UPDATE notices SET last_seen_at = ?").run(new Date().toISOString());
+    }
+    client.exec("COMMIT; PRAGMA busy_timeout = 5000;");
   } catch (error) {
     client.close();
     throw error;
@@ -140,14 +159,15 @@ export async function readFeedVersion() {
   return { revision: revision[0]?.value ?? "", status };
 }
 
-function noticeColumns<T extends { bodyBlocks: unknown }>(columns: T, includeBodyBlocks: boolean) {
+function noticeColumns<T extends { bodyBlocks: unknown; lastSeenAt?: unknown }>(columns: T, includeBodyBlocks: boolean) {
   const { bodyBlocks, ...summary } = columns;
+  delete summary.lastSeenAt;
   return includeBodyBlocks ? { ...summary, bodyBlocks } : summary;
 }
 
 async function selectNotices(includeBodyBlocks: boolean) {
   const connection = await database();
-  const rows: (Omit<typeof sqlite.notices.$inferSelect, "bodyBlocks"> & { bodyBlocks?: string | null })[] = connection.kind === "pg"
+  const rows: (Omit<typeof sqlite.notices.$inferSelect, "bodyBlocks" | "lastSeenAt"> & { bodyBlocks?: string | null })[] = connection.kind === "pg"
     ? await connection.db.select(noticeColumns(getTableColumns(pg.notices), includeBodyBlocks)).from(pg.notices).orderBy(noticeOrder(pg.notices.postedAt))
     : await connection.db.select(noticeColumns(getTableColumns(sqlite.notices), includeBodyBlocks)).from(sqlite.notices).orderBy(noticeOrder(sqlite.notices.postedAt)).all();
   return rows.map(({ bodyBlocks, ...row }): Notice => ({
@@ -203,48 +223,72 @@ function cacheDiffers(table: typeof pg.notices | typeof sqlite.notices, row: Ret
 }
 
 function staleNotices(table: typeof pg.notices | typeof sqlite.notices, notices: Notice[], status: BoardStatus) {
-  if (status.error || !notices.length) return null;
-  const cutoff = new Date(Date.parse(status.lastAttempt) - retentionDays * 86_400_000).toISOString();
+  if (status.error !== null) return null;
+  const cutoff = retentionCutoff(status.lastAttempt);
+  const listed = JSON.stringify(notices.map(({ pipeline, id }) => ({ pipeline, id })));
+  const listing = table === pg.notices
+    ? sql`SELECT 1 FROM json_to_recordset(${listed}::text::json) AS listed(pipeline text, id text)
+        WHERE listed.pipeline = ${table.pipeline} AND listed.id = ${table.id}`
+    : sql`WITH listed(pipeline, id) AS MATERIALIZED (
+          SELECT json_extract(value, '$.pipeline'), json_extract(value, '$.id') FROM json_each(${listed})
+        )
+        SELECT 1 FROM listed WHERE listed.pipeline = ${table.pipeline} AND listed.id = ${table.id}`;
   return and(
     eq(table.board, status.board),
-    notInArray(sql`${table.pipeline} || '|' || ${table.id}`, notices.map((notice) => `${notice.pipeline}|${notice.id}`)),
-    sql`${table.postedAt} < ${cutoff}`,
-    sql`${table.effectiveThrough} < ${cutoff}`,
+    sql`coalesce(${table.postedAt}, ${table.lastSeenAt}) < ${cutoff}`,
+    sql`coalesce(${table.effectiveThrough}, ${table.lastSeenAt}) < ${cutoff}`,
+    sql`not exists (${listing})`,
   );
+}
+
+function upsertDiffers(table: typeof pg.notices | typeof sqlite.notices, row: ReturnType<typeof cachedFields> & { lastSeenAt: string }) {
+  return or(cacheDiffers(table, row), sql`${table.lastSeenAt} IS DISTINCT FROM ${row.lastSeenAt}`);
 }
 
 export async function saveBoard(notices: Notice[], status: BoardStatus) {
   const connection = await database();
-  const rows = notices.map((notice) => ({ ...notice, bodyBlocks: notice.bodyBlocks ? JSON.stringify(notice.bodyBlocks) : null, ...cachedFields(notice) }));
+  const rows = notices.map((notice) => ({
+    ...notice, bodyBlocks: notice.bodyBlocks ? JSON.stringify(notice.bodyBlocks) : null, ...cachedFields(notice), lastSeenAt: status.lastAttempt,
+  }));
   const { board, lastSuccess, ...result } = status;
   const revision = nextRevision();
+  let counts: { pruned: number; remaining: number };
   if (connection.kind === "pg") {
-    await connection.db.transaction(async (tx) => {
+    counts = await connection.db.transaction(async (tx) => {
       for (const row of rows) {
         await tx.insert(pg.notices).values(row).onConflictDoUpdate({
-          target: [pg.notices.board, pg.notices.pipeline, pg.notices.id], set: row, setWhere: cacheDiffers(pg.notices, row),
+          target: [pg.notices.board, pg.notices.pipeline, pg.notices.id], set: row, setWhere: upsertDiffers(pg.notices, row),
         });
       }
       const stale = staleNotices(pg.notices, notices, status);
-      if (stale) await tx.delete(pg.notices).where(stale);
+      const pruned = stale ? (await tx.delete(pg.notices).where(stale)).count : 0;
       await tx.insert(pg.status).values(status).onConflictDoUpdate({
         target: pg.status.board, set: { ...result, ...(lastSuccess ? { lastSuccess } : {}) },
       });
       await tx.insert(pg.meta).values(revision).onConflictDoUpdate({ target: pg.meta.name, set: revision });
+      const [{ remaining }] = await tx.select({ remaining: count() }).from(pg.notices).where(eq(pg.notices.board, board));
+      return { pruned, remaining };
     });
   } else {
     const stale = staleNotices(sqlite.notices, notices, status);
-    await connection.db.batch([
+    const metrics = connection.db.select({
+      pruned: stale ? sql<number>`changes()` : sql<number>`0`, remaining: count(),
+    }).from(sqlite.notices).where(eq(sqlite.notices.board, board));
+    const results = await connection.db.batch([
       connection.db.insert(sqlite.status).values({ board, lastSuccess, ...result }).onConflictDoUpdate({
         target: sqlite.status.board, set: { ...result, ...(lastSuccess ? { lastSuccess } : {}) },
       }),
       ...rows.map((row) => connection.db.insert(sqlite.notices).values(row).onConflictDoUpdate({
-        target: [sqlite.notices.board, sqlite.notices.pipeline, sqlite.notices.id], set: row, setWhere: cacheDiffers(sqlite.notices, row),
+        target: [sqlite.notices.board, sqlite.notices.pipeline, sqlite.notices.id], set: row, setWhere: upsertDiffers(sqlite.notices, row),
       })),
-      ...(stale ? [connection.db.delete(sqlite.notices).where(stale)] : []),
       connection.db.insert(sqlite.meta).values(revision).onConflictDoUpdate({ target: sqlite.meta.name, set: revision }),
+      ...(stale ? [connection.db.delete(sqlite.notices).where(stale)] : []),
+      metrics,
     ]);
+    [counts] = results.at(-1) as Awaited<typeof metrics>;
   }
+  console.info("EBB notice retention", { board, ...counts });
+  return counts;
 }
 
 export async function updateCachedNotice(previousHash: string, notice: Notice) {

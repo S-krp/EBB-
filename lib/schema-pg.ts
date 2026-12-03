@@ -11,6 +11,7 @@ export const notices = pgTable("notices", {
   postedAt: text("posted_at"),
   effectiveFrom: text("effective_from"),
   effectiveThrough: text("effective_through"),
+  lastSeenAt: text("last_seen_at"),
   sourceUrl: text("source_url").notNull(),
   body: text("body").notNull(),
   bodyBlocks: text("body_blocks"),
