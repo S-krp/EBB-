@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { claimSweep, recordScheduledSweep, recordSweepFinish, releaseSweep, saveBoard, scheduledSweepCompleted, sweepCooldownSeconds } from "./db";
+import { claimSweep, recordScheduledSweep, recordSweepFinish, releaseSweep, reserveScheduledSweepAttempt, saveBoard, scheduledSweepCompleted, sweepCooldownSeconds } from "./db";
 import { boardIds, type BoardStatus, type Notice } from "./model";
 import { normalize } from "./normalize";
 import { scrapeBoard } from "./scrapers";
@@ -10,7 +10,7 @@ export class SweepCooldown extends Error {
   }
 }
 
-type SweepResult = { status: BoardStatus[]; timedOut?: true } | { skipped: "running" | "completed" };
+type SweepResult = { status: BoardStatus[]; timedOut?: true } | { skipped: "running" | "completed" | "retry-exhausted" };
 
 const maxSweepTimeoutMs = 270_000;
 
@@ -37,7 +37,10 @@ export async function sweep({ manual = false, slot }: { manual?: boolean; slot?:
   try {
     claimed = await claimSweep(owner);
     if (!claimed) return { skipped: "running" };
-    if (slot && await scheduledSweepCompleted(slot)) return { skipped: "completed" };
+    if (slot) {
+      if (await scheduledSweepCompleted(slot)) return { skipped: "completed" };
+      if (!await reserveScheduledSweepAttempt(slot)) return { skipped: "retry-exhausted" };
+    }
     if (manual) {
       const retriesIn = await sweepCooldownSeconds();
       if (retriesIn) throw new SweepCooldown(retriesIn);
@@ -75,8 +78,8 @@ export async function sweep({ manual = false, slot }: { manual?: boolean; slot?:
     const errors = runs.filter((result) => result.status === "rejected");
     if (errors.length) throw new AggregateError(errors.map(({ reason }) => reason), "Could not save board sweep results");
     const timedOut = expired();
-    if (slot && !timedOut) await recordScheduledSweep(slot);
     const status = runs.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    if (slot && !timedOut && status.some((board) => board.error === null)) await recordScheduledSweep(slot);
     return timedOut ? { status, timedOut: true } : { status };
   } finally {
     clearTimeout(timer);

@@ -129,7 +129,7 @@ async function main() {
     const sqlite = new DatabaseSync(process.env.SQLITE_PATH);
     try {
       const bumpRevision = sqlite.prepare("UPDATE feed_meta SET value = ? WHERE name = 'revision'");
-      const resetCron = sqlite.prepare("DELETE FROM feed_meta WHERE name = 'last-scheduled-sweep'");
+      const resetCron = sqlite.prepare("DELETE FROM feed_meta WHERE name LIKE 'scheduled-sweep-%'");
       const resetCooldown = sqlite.prepare("DELETE FROM sweep_lock WHERE name = 'manual-sweep-cooldown'");
       const invalidateFeed = () => { bumpRevision.run(randomUUID()); };
       const feedURL = "http://localhost/api/feed";

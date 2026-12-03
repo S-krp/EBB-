@@ -85,6 +85,7 @@ test("the overall deadline aborts a paginated board, keeps finished writes and r
   let paged = 0;
   let cancelled = false;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.includes("northernnaturalgas.com")) return Response.json({ data: { success: true, data: [] } });
     if (!url.includes("tspno=701")) throw new Error("connection refused");
     if (++paged === 1) return Response.json({ Total: 200, Data: [{
       NoticeId: 1, NoticeSubject: "Unsaved notice", NoticeSubType: null, NoticeCategoryDesc: "Critical",
@@ -104,7 +105,10 @@ test("the overall deadline aborts a paginated board, keeps finished writes and r
   const slot = "2026-11-25T15:00:00.000Z";
   const running = sweep({ slot });
   await waiting.promise;
-  while (!(await readFeed()).status.some(({ board }) => board === "DE")) {
+  while (!t.signal.aborted) {
+    const { status } = await readFeed();
+    if (status.some(({ board }) => board === "DE") &&
+        status.some(({ board, lastSuccess }) => board === "NNG" && lastSuccess)) break;
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   t.mock.timers.tick(5000);
@@ -118,6 +122,7 @@ test("the overall deadline aborts a paginated board, keeps finished writes and r
   assert.deepEqual(feed.notices.map(({ id }) => id), ["old"]);
   assert.equal(feed.status.find(({ board }) => board === "CG")?.lastAttempt, at);
   assert.match(feed.status.find(({ board }) => board === "DE")?.error ?? "", /connection refused/);
+  assert.ok(feed.status.find(({ board }) => board === "NNG")?.lastSuccess);
   assert.equal(await scheduledSweepCompleted(slot), false);
   assert.equal(await claimSweep("after-timeout"), true);
   await releaseSweep("after-timeout");
