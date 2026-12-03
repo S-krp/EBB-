@@ -14,7 +14,8 @@ test("the worker skips completed and unscheduled slots and records a new schedul
   delete process.env.POSTGRES_URL;
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const schedule = t.mock.method(cron, "schedule", cron.createTask);
-  const fetch = t.mock.method(globalThis, "fetch", async () => {
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.includes("/api/notices-listings")) return Response.json({ pipelines: [] });
     throw new Error("Board unavailable");
   });
   startWorker();
@@ -28,7 +29,7 @@ test("the worker skips completed and unscheduled slots and records a new schedul
   const completed = "2026-11-25T04:00:00.000Z";
   await recordScheduledSweep(completed);
   await tick("2026-11-25T04:00:00Z");
-  await tick("2026-11-25T05:00:00Z");
+  await tick("2026-11-25T08:00:00Z");
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal(await scheduledSweepCompleted(completed), true);
 

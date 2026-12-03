@@ -9,6 +9,11 @@ export const dynamic = "force-dynamic";
 const issuer = "https://token.actions.githubusercontent.com";
 const audience = "https://ebb-watch.vercel.app";
 const githubKeys = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks`));
+const skipMessages = {
+  running: "A sweep is already running.",
+  completed: "The scheduled slot has already completed.",
+  "retry-exhausted": "The scheduled slot has used all its attempts.",
+};
 
 async function isAuthorized(authorization: string | null) {
   const token = /^Bearer (\S+)$/i.exec(authorization ?? "")?.[1];
@@ -39,12 +44,12 @@ export async function GET(request: Request) {
     return Response.json({ error: "Unauthorized." }, { status: 401 });
   }
   const slot = scheduledSweepSlot();
-  if (!slot) return Response.json({ skipped: "Outside the scheduled Central hour.", reason: "outside-hours" });
+  if (!slot) return Response.json({ skipped: "No scheduled slot within the catch-up window.", reason: "outside-hours" });
   try {
     const result = await sweep({ slot });
     if ("status" in result) return Response.json(result);
     return Response.json({
-      skipped: "A sweep is already running or completed this hour.",
+      skipped: skipMessages[result.skipped],
       reason: result.skipped,
     });
   } catch (error) {
