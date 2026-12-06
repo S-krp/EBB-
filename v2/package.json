@@ -16,7 +16,7 @@
   "dependencies": {
     "luxon": "^3.7.2",
     "neo4j-driver": "^6.0.0",
-    "next": "^16.4.6",
+    "next": "^16.5.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
