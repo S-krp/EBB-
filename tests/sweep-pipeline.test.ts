@@ -73,7 +73,6 @@ test("the overall deadline aborts a paginated board, keeps finished writes and r
   const env = process.env;
   process.env = { ...env, SWEEP_TIMEOUT_MS: "5000" };
   t.after(() => { process.env = env; });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
 
   const at = "2026-11-25T15:05:00.000Z";
   await saveBoard([normalize({
@@ -81,7 +80,6 @@ test("the overall deadline aborts a paginated board, keeps finished writes and r
     postedAt: at, effectiveFrom: at, effectiveThrough: null, sourceUrl: "https://example.org/old", body: "Body",
   })], { board: "CG", lastAttempt: at, lastSuccess: at, error: null, count: 1 });
 
-  const waiting = Promise.withResolvers<void>();
   let paged = 0;
   let cancelled = false;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -93,26 +91,18 @@ test("the overall deadline aborts a paginated board, keeps finished writes and r
     }] });
     const signal = init.signal;
     assert.ok(signal);
+    const abort = AbortSignal.any([signal, t.signal]);
     return new Promise<Response>((_, reject) => {
-      signal.addEventListener("abort", () => {
-        cancelled = true;
-        reject(signal.reason);
+      abort.throwIfAborted();
+      abort.addEventListener("abort", () => {
+        cancelled = signal.aborted;
+        reject(abort.reason);
       }, { once: true });
-      waiting.resolve();
     });
   });
 
   const slot = "2026-11-25T15:00:00.000Z";
-  const running = sweep({ slot });
-  await waiting.promise;
-  while (!t.signal.aborted) {
-    const { status } = await readFeed();
-    if (status.some(({ board }) => board === "DE") &&
-        status.some(({ board, lastSuccess }) => board === "NNG" && lastSuccess)) break;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-  t.mock.timers.tick(5000);
-  const report = await running;
+  const report = await sweep({ slot });
   assert.ok("status" in report);
   assert.equal(report.timedOut, true);
   assert.equal(report.status.find(({ board }) => board === "CG")?.error, "Sweep time limit exceeded.");
@@ -133,15 +123,16 @@ test("elapsed time stops pagination even before the abort timer fires", { timeou
   const env = process.env;
   process.env = { ...env, SWEEP_TIMEOUT_MS: "5000" };
   t.after(() => { process.env = env; });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   let elapsed = 0;
   t.mock.method(performance, "now", () => elapsed);
   let pages = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const signal = init.signal!;
     if (!url.includes("tspno=701")) {
+      const abort = AbortSignal.any([signal, t.signal]);
       return new Promise<Response>((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        abort.throwIfAborted();
+        abort.addEventListener("abort", () => reject(abort.reason), { once: true });
       });
     }
     if (++pages > 1) throw new Error("A new page was requested after the deadline");
