@@ -69,17 +69,22 @@ async function connect(sqliteInitBusyTimeout: number) {
     }
     return { rows: statement.all(...params).map((row) => Object.values(row)) };
   }
-  const db = drizzleSqlite(async (query, params, method) => execute(query, params, method), async (queries) => {
+  function transaction<T>(run: () => T) {
     client.exec("BEGIN IMMEDIATE");
     try {
-      const results = queries.map(({ sql, params, method }) => execute(sql, params, method));
+      const result = run();
       client.exec("COMMIT");
-      return results;
+      return result;
     } catch (error) {
       client.exec("ROLLBACK");
       throw error;
     }
-  });
+  }
+  const db = drizzleSqlite(async (query, params, method) => execute(query, params, method), async (queries) =>
+    transaction(() => queries.map(({ sql, params, method }) => execute(sql, params, method))));
+  function write({ sql, params }: { sql: string; params: unknown[] }) {
+    return Number(client.prepare(sql).run(...params as SQLInputValue[]).changes);
+  }
   function check() {
     client.exec("PRAGMA busy_timeout = 250;");
     try {
@@ -88,7 +93,7 @@ async function connect(sqliteInitBusyTimeout: number) {
       client.exec("PRAGMA busy_timeout = 5000;");
     }
   }
-  return { kind: "sqlite" as const, db, check };
+  return { kind: "sqlite" as const, db, check, transaction, write };
 }
 
 const shared = globalThis as typeof globalThis & { ebbDb?: ReturnType<typeof connect> };
@@ -126,18 +131,24 @@ const cache = globalThis as typeof globalThis & {
   ebbFeed?: { revision: string; includeBodyBlocks: boolean; notices: Promise<Notice[]> };
 };
 
-export async function readFeedVersion() {
+export async function readNoticesRevision() {
   const connection = await database();
-  const [revision, status] = connection.kind === "pg"
-    ? await Promise.all([
-      connection.db.select({ value: pg.meta.value }).from(pg.meta).where(eq(pg.meta.name, revisionKey)),
-      connection.db.select().from(pg.status).orderBy(pg.status.board),
-    ])
-    : await Promise.all([
-      connection.db.select({ value: sqlite.meta.value }).from(sqlite.meta).where(eq(sqlite.meta.name, revisionKey)).all(),
-      connection.db.select().from(sqlite.status).orderBy(sqlite.status.board).all(),
-    ]);
-  return { revision: revision[0]?.value ?? "", status };
+  const rows = connection.kind === "pg"
+    ? await connection.db.select({ value: pg.meta.value }).from(pg.meta).where(eq(pg.meta.name, revisionKey))
+    : await connection.db.select({ value: sqlite.meta.value }).from(sqlite.meta).where(eq(sqlite.meta.name, revisionKey)).all();
+  return rows[0]?.value ?? "";
+}
+
+async function readBoardStatus() {
+  const connection = await database();
+  return connection.kind === "pg"
+    ? connection.db.select().from(pg.status).orderBy(pg.status.board)
+    : connection.db.select().from(sqlite.status).orderBy(sqlite.status.board).all();
+}
+
+export async function readFeedVersion() {
+  const [revision, status] = await Promise.all([readNoticesRevision(), readBoardStatus()]);
+  return { revision, status };
 }
 
 function noticeColumns<T extends { bodyBlocks: unknown }>(columns: T, includeBodyBlocks: boolean) {
@@ -236,38 +247,43 @@ export async function saveBoard(notices: Notice[], status: BoardStatus) {
         set: pgNoticeUpdates, setWhere: cacheDiffers(pg.notices, "excluded"),
       });
       let chunk: typeof rows = [];
+      let changed = 0;
       const keys = new Set<string>();
       for (const row of rows) {
         const key = JSON.stringify([row.board, row.pipeline, row.id]);
         // PostgreSQL cannot upsert the same key twice in a single statement.
         if (chunk.length === pgNoticeBatchSize || keys.has(key)) {
-          await upsert(chunk);
+          changed += (await upsert(chunk)).count;
           chunk = [];
           keys.clear();
         }
         chunk.push(row);
         keys.add(key);
       }
-      if (chunk.length) await upsert(chunk);
+      if (chunk.length) changed += (await upsert(chunk)).count;
       const stale = staleNotices(pg.notices, notices, status);
-      if (stale) await tx.delete(pg.notices).where(stale);
+      if (stale) changed += (await tx.delete(pg.notices).where(stale)).count;
       await tx.insert(pg.status).values(status).onConflictDoUpdate({
         target: pg.status.board, set: { ...result, ...(lastSuccess ? { lastSuccess } : {}) },
       });
-      await tx.insert(pg.meta).values(revision).onConflictDoUpdate({ target: pg.meta.name, set: revision });
+      if (changed) await tx.insert(pg.meta).values(revision).onConflictDoUpdate({ target: pg.meta.name, set: revision });
     });
   } else {
     const stale = staleNotices(sqlite.notices, notices, status);
-    await connection.db.batch([
-      connection.db.insert(sqlite.status).values({ board, lastSuccess, ...result }).onConflictDoUpdate({
+    const { db, transaction, write } = connection;
+    transaction(() => {
+      write(db.insert(sqlite.status).values({ board, lastSuccess, ...result }).onConflictDoUpdate({
         target: sqlite.status.board, set: { ...result, ...(lastSuccess ? { lastSuccess } : {}) },
-      }),
-      ...rows.map((row) => connection.db.insert(sqlite.notices).values(row).onConflictDoUpdate({
-        target: [sqlite.notices.board, sqlite.notices.pipeline, sqlite.notices.id], set: row, setWhere: cacheDiffers(sqlite.notices, row),
-      })),
-      ...(stale ? [connection.db.delete(sqlite.notices).where(stale)] : []),
-      connection.db.insert(sqlite.meta).values(revision).onConflictDoUpdate({ target: sqlite.meta.name, set: revision }),
-    ]);
+      }).toSQL());
+      let changed = 0;
+      for (const row of rows) {
+        changed += write(db.insert(sqlite.notices).values(row).onConflictDoUpdate({
+          target: [sqlite.notices.board, sqlite.notices.pipeline, sqlite.notices.id], set: row, setWhere: cacheDiffers(sqlite.notices, row),
+        }).toSQL());
+      }
+      if (stale) changed += write(db.delete(sqlite.notices).where(stale).toSQL());
+      if (changed) write(db.insert(sqlite.meta).values(revision).onConflictDoUpdate({ target: sqlite.meta.name, set: revision }).toSQL());
+    });
   }
 }
 
@@ -280,17 +296,20 @@ export async function updateCachedNotice(previousHash: string, notice: Notice) {
       cacheDiffers(table, result),
     );
   }
-  const updated = connection.kind === "pg"
-    ? await connection.db.update(pg.notices).set(result).where(matches(pg.notices)).returning({ id: pg.notices.id })
-    : await connection.db.update(sqlite.notices).set(result).where(matches(sqlite.notices)).returning({ id: sqlite.notices.id }).all();
-  if (!updated.length) return false;
   const revision = nextRevision();
   if (connection.kind === "pg") {
-    await connection.db.insert(pg.meta).values(revision).onConflictDoUpdate({ target: pg.meta.name, set: revision });
-  } else {
-    await connection.db.insert(sqlite.meta).values(revision).onConflictDoUpdate({ target: sqlite.meta.name, set: revision }).run();
+    return connection.db.transaction(async (tx) => {
+      if (!(await tx.update(pg.notices).set(result).where(matches(pg.notices))).count) return false;
+      await tx.insert(pg.meta).values(revision).onConflictDoUpdate({ target: pg.meta.name, set: revision });
+      return true;
+    });
   }
-  return true;
+  const { db, transaction, write } = connection;
+  return transaction(() => {
+    if (!write(db.update(sqlite.notices).set(result).where(matches(sqlite.notices)).toSQL())) return false;
+    write(db.insert(sqlite.meta).values(revision).onConflictDoUpdate({ target: sqlite.meta.name, set: revision }).toSQL());
+    return true;
+  });
 }
 
 export async function claimSweep(owner: string) {

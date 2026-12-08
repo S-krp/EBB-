@@ -66,3 +66,55 @@ test("manual sweep prompts again after a malformed token prevents the request", 
   await expect(page.getByText("Sweep completed.", { exact: true })).toBeVisible();
   expect(sent).toEqual(["Bearer corrected-token"]);
 });
+
+test("polls only while visible and refreshes status immediately after a manual sweep", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "visibilityState", {
+      get: () => document.documentElement?.dataset.testVisibility ?? "visible",
+    });
+  });
+  const requests: string[] = [];
+  const noticeRequests: string[] = [];
+  await page.route("**/api/status**", async (route) => {
+    const query = new URL(route.request().url()).search;
+    requests.push(query);
+    await route.fulfill({
+      json: { status: [], nextSweep: "2027-03-14T23:00:00.000Z", noticesRevision: query ? "r2" : "r1" },
+    });
+  });
+  await page.route("**/api/feed?view=notices", async (route) => {
+    const noticesRevision = requests.at(-1) ? "r2" : "r1";
+    noticeRequests.push(noticesRevision);
+    await route.fulfill({ json: { notices: [], noticesRevision } });
+  });
+  await page.route("**/api/sweep", (route) => route.fulfill({ json: { status: [] } }));
+  await page.goto("/");
+  await expect.poll(() => noticeRequests).toEqual(["r1"]);
+
+  await page.clock.fastForward(60_000);
+  expect(requests).toEqual([""]);
+  await page.clock.fastForward(240_000);
+  await expect.poll(() => requests).toEqual(["", ""]);
+
+  async function setVisibility(visibility: string) {
+    await page.evaluate((state) => {
+      document.documentElement.dataset.testVisibility = state;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, visibility);
+  }
+  await setVisibility("hidden");
+  await page.clock.fastForward(15 * 60_000);
+  expect(requests).toEqual(["", ""]);
+
+  await setVisibility("visible");
+  await expect.poll(() => requests).toEqual(["", "", ""]);
+  expect(noticeRequests).toEqual(["r1"]);
+
+  page.once("dialog", (dialog) => dialog.accept("accepted-token"));
+  const sweep = page.getByRole("button", { name: "Run sweep" });
+  await sweep.click();
+  await expect(sweep).toBeEnabled();
+  expect(requests).toEqual(["", "", "", "?fresh=1"]);
+  expect(noticeRequests).toEqual(["r1", "r2"]);
+});
