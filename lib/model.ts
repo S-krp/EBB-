@@ -53,3 +53,6 @@ export type Snapshot = {
   status: BoardStatus[];
   nextSweep: string;
 };
+
+export type FeedStatus = Omit<Snapshot, "notices"> & { noticesRevision: string };
+export const statusCacheSeconds = 15;

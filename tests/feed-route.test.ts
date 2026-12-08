@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { GET } from "../app/api/feed/route";
 import { GET as getNotice } from "../app/api/notices/[board]/[id]/route";
-import { readFeed, saveBoard } from "../lib/db";
+import { GET as getStatus } from "../app/api/status/route";
+import { readFeed, saveBoard, updateCachedNotice } from "../lib/db";
 import type { Snapshot } from "../lib/model";
 import { normalize } from "../lib/normalize";
 import { useTestDatabase } from "./test-db";
@@ -79,4 +80,44 @@ test("loads table blocks only for the selected notice, not the polling feed", as
   await saveBoard([updated], status);
   assert.equal((await detail(formatted.pipeline)).status, 409);
   assert.deepEqual(await (await detail(updated.pipeline, "EPNG", "8", updated.hash)).json(), { bodyBlocks: updated.bodyBlocks });
+});
+
+test("status-only writes do not invalidate notice bodies; notice writes and pruning do", async () => {
+  const statusRequest = (query = "") => getStatus(new Request(`http://localhost/api/status${query}`));
+  const readStatus = async () => (await statusRequest()).json();
+  const old = "2026-06-01T00:00:00.000Z";
+  const entry = normalize({ ...notice("9", "Old maintenance", old, old), body: "Full body to preserve for searching." });
+  const request = "?view=notices&board=EPNG";
+  await saveBoard([entry], status);
+  const first = await statusRequest();
+  assert.equal(first.headers.get("vercel-cdn-cache-control"), "public, s-maxage=15");
+  const initial = await first.json();
+  const feed = await get(request);
+  const etag = feed.headers.get("etag")!;
+  const payload = await feed.json();
+  assert.equal(payload.noticesRevision, initial.noticesRevision);
+  assert.equal(payload.notices.find(({ id }: { id: string }) => id === "9").body, entry.body);
+  assert.deepEqual(Object.keys(payload).sort(), ["notices", "noticesRevision"]);
+  assert.equal(typeof initial.nextSweep, "string");
+  assert.equal("notices" in initial, false);
+
+  const lastAttempt = "2026-11-26T00:00:00.000Z";
+  await saveBoard([entry], { ...status, lastAttempt, lastSuccess: lastAttempt });
+  await saveBoard([], { ...status, lastAttempt, lastSuccess: null, error: "Temporary failure" });
+  const fresh = await statusRequest("?fresh=1");
+  assert.equal(fresh.headers.get("cache-control"), "no-store");
+  assert.equal(fresh.headers.get("vercel-cdn-cache-control"), null);
+  const latest = await fresh.json();
+  assert.deepEqual(latest.status, [{ ...status, lastAttempt, lastSuccess: lastAttempt, error: "Temporary failure" }]);
+  assert.equal(latest.noticesRevision, initial.noticesRevision);
+  assert.equal((await get(request, etag)).status, 304);
+
+  assert.equal(await updateCachedNotice(entry.hash, { ...entry, critical: !entry.critical }), true);
+  const afterUpdate = (await readStatus()).noticesRevision;
+  assert.notEqual(afterUpdate, initial.noticesRevision);
+  await saveBoard([notice("6", "Current notice")], status);
+  assert.notEqual((await readStatus()).noticesRevision, afterUpdate);
+  const afterPrune = await get(request, etag);
+  assert.equal(afterPrune.status, 200);
+  assert.equal((await afterPrune.json()).notices.some(({ id }: { id: string }) => id === "9"), false);
 });

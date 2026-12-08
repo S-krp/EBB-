@@ -187,9 +187,22 @@ export default function Dashboard() {
 
   const refresh = useMemo(() => createFeedRefresh(setSnapshot, setFeedError), []);
   useEffect(() => {
-    const initial = window.setTimeout(() => void refresh(), 0);
-    const interval = window.setInterval(() => void refresh(), 60_000);
-    return () => { window.clearTimeout(initial); window.clearInterval(interval); };
+    let interval: number | undefined;
+    function syncVisibility() {
+      window.clearInterval(interval);
+      if (document.visibilityState !== "visible") return;
+      void refresh();
+      interval = window.setInterval(() => {
+        if (document.visibilityState === "visible") void refresh();
+      }, 300_000);
+    }
+    const initial = window.setTimeout(syncVisibility, 0);
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
   }, [refresh]);
 
   async function runSweep() {
@@ -212,12 +225,13 @@ export default function Dashboard() {
     } catch (error) {
       setManualMessage(error instanceof Error ? error.message : "Could not complete the sweep.");
     } finally {
-      await refresh();
+      await refresh({ fresh: true });
       setBusy(false);
     }
   }
 
-  const notices = useMemo(() => snapshot?.notices ?? [], [snapshot]);
+  const receivedNotices = snapshot?.notices;
+  const notices = useMemo(() => receivedNotices ?? [], [receivedNotices]);
   const noticeIndex = useMemo(() => indexNotices(notices), [notices]);
   const filtered = useMemo(() => filterNotices(noticeIndex, filters), [noticeIndex, filters]);
   const selectedKey = selected ? noticeKey(selected) : null;
