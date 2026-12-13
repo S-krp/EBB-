@@ -43,6 +43,7 @@ async function connect(sqliteInitBusyTimeout: number) {
     }
   }
   if (process.env.VERCEL) throw new Error("Set DATABASE_URL or POSTGRES_URL to a persistent PostgreSQL database on Vercel.");
+  if (process.env.RAILWAY_ENVIRONMENT_ID) throw new Error("Set DATABASE_URL or POSTGRES_URL to a persistent PostgreSQL database on Railway.");
   const filename = resolve(/* turbopackIgnore: true */ process.env.SQLITE_PATH || ".data/notices.sqlite");
   mkdirSync(dirname(filename), { recursive: true });
   const client = new DatabaseSync(filename);
