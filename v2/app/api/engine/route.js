@@ -1,19 +1,25 @@
 import nextServer from "next/server.js";
 import { cycleClock } from "../../../lib/cycles.mjs";
 import { engine } from "../../../lib/engine.mjs";
+import { snapshotTag } from "../../../lib/snapshot-poll.mjs";
 import { solve } from "../../../lib/solver.mjs";
 
 export const dynamic = "force-dynamic";
 
 const headers = { "Cache-Control": "no-store" };
 
-export async function GET() {
+export async function GET(request) {
   try {
     const current = engine();
     const snapshot = await current.read();
     const delivery = current.delivery();
     nextServer.after(() => delivery);
-    return Response.json({ ...snapshot, cycles: cycleClock() }, { headers });
+    const etag = snapshotTag(snapshot);
+    const cacheHeaders = { "Cache-Control": "private, no-cache", ETag: etag };
+    if (request?.headers.get("If-None-Match")?.split(/\s*,\s*/).includes(etag)) {
+      return new Response(null, { status: 304, headers: cacheHeaders });
+    }
+    return Response.json({ ...snapshot, cycles: cycleClock() }, { headers: cacheHeaders });
   } catch {
     return Response.json({ error: "The corridor graph is unavailable. Check the server graph configuration." }, { status: 503, headers });
   }

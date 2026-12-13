@@ -2,8 +2,8 @@ import { alertTracker } from "./alerts.mjs";
 import { readCapacity, readNotices } from "./feeds.mjs";
 import { withCapacity } from "./graph.mjs";
 import { graphStore } from "./neo4j.mjs";
+import { snapshotMaxAgeMs as interval } from "./snapshot-poll.mjs";
 
-const interval = 60_000;
 const key = Symbol.for("ebb-permian-v2-engine");
 
 export function engine() {
