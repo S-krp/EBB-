@@ -161,6 +161,27 @@ test("names Oasis in its missing-table errors", async (t) => {
   assert.match(result.errors[0], /^critical: Oasis notice table not found$/);
 });
 
+test("does not fetch invalid Energy Transfer notice links", async (t) => {
+  const valid = "https://twtransfer.energytransfer.com/ipost/notice/show/5?asset=TW";
+  const listings = ["critical", "non-critical", "planned-service-outage"].map((section) =>
+    `https://twtransfer.energytransfer.com/ipost/notice/${section}?asset=TW`);
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    if (url === valid) {
+      assert.equal(options.redirect, "error");
+      return new Response('<div class="modal-body"><table><tr><td>Notice Text:</td><td>Maintenance.</td></tr></table></div>');
+    }
+    const rows = url === listings[0] ? [
+      'href="mailto:board@example.org"', 'href="//other.example/detail"', 'href="https://["', "", 'href="  "',
+      'href="/ipost/notice/show/5?asset=TW"',
+    ].map((attrs, i) => `<tr><td class="noticeId"><a ${attrs}>${i}</a></td><td class="subject">Maintenance</td></tr>`).join("") : "";
+    return new Response(`<table><thead><tr><th class="noticeId">Notice ID</th></tr></thead><tbody>${rows}</tbody></table>`);
+  });
+  const { notices, errors } = await scrapeBoard("TW");
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url] }) => url), [listings[0], valid, ...listings.slice(1)]);
+  assert.deepEqual(notices.map(({ sourceUrl }) => sourceUrl), [valid]);
+  assert.deepEqual(errors.sort(), ["0", "1", "2", "3", "4"].map((id) => `${id}: Invalid notice URL`));
+});
+
 test("falls back to the Carlsbad category when the board has no subtype", async (t) => {
   t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
     const critical = (options.body as URLSearchParams).get("CriticalNoticeCode");
@@ -174,6 +195,22 @@ test("falls back to the Carlsbad category when the board has no subtype", async 
   assert.deepEqual(result.errors, []);
   assert.equal(result.notices.length, 1);
   assert.equal(result.notices[0].sourceType, "OTHER");
+  assert.equal(result.notices[0].sourceUrl, "https://web-prd.myquorumcloud.com/WWMPA1IPWS/NoticePosting?NoticeId=123");
+});
+
+test("keeps Carlsbad notice bodies when rejecting invalid source links", async (t) => {
+  t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+    const critical = (options.body as URLSearchParams).get("CriticalNoticeCode");
+    const Data = critical === "Y" ? ["https://other.example/detail", "data:text/plain,notice", null, "NoticePosting?NoticeId=3"]
+      .map((ActionURL, NoticeId) => ({ NoticeId, NoticeSubject: "Board update", NoticeText: "Published body", ActionURL })) : [];
+    return Response.json({ Data, Total: Data.length });
+  });
+  const { notices, errors } = await scrapeBoard("CG");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(notices.map(({ body, sourceUrl }) => [body, sourceUrl]), [
+    ["Published body", ""], ["Published body", ""], ["Published body", ""],
+    ["Published body", "https://web-prd.myquorumcloud.com/WWMPA1IPWS/NoticePosting?NoticeId=3"],
+  ]);
 });
 
 test("reads Northern Natural listings and notice bodies from the public notice API", async (t) => {
