@@ -26,7 +26,7 @@
     "luxon": "^3.7.2",
     "next": "^16.4.6",
     "node-cron": "^4.2.1",
-    "postgres": "^3.4.8",
+    "postgres": "^4.1.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
